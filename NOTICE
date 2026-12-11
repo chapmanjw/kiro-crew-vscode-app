@@ -1,7 +1,8 @@
 Visual Studio Code Server Integration for Kiro Crew
 Copyright (c) 2026 John Chapman
 
-The code in this repository is licensed under the MIT License (see LICENSE).
+The code in this repository is licensed under the MIT License (see LICENSE), except the
+adaptations of Kiro Crew code listed at the end of this file.
 The MIT License does not cover the following.
 
 Kiro Crew artwork
@@ -25,3 +26,12 @@ Visual Studio Code Server
   The server the app downloads at run time is not part of this repository. It is
   Microsoft's software under the Visual Studio Code Server License Terms
   (https://aka.ms/vscode-server-license).
+
+Kiro Crew code adaptations
+  The address rule in backend/lib/tunnel.mjs (its suffix lists and the checks in
+  hostRefusal and parseShareOrigin) is adapted from frame_origin_refusal in
+  kiro_crew/apps/app_hosts.py. The route matching in scripts/lib/relay-gateway.py
+  restates the rules of kiro_crew/apps/route_registry.py. Kiro Crew
+  (https://github.com/kirodotdev/KiroCrew) is licensed under the Apache License,
+  Version 2.0. A copy of that licence is in LICENSES/Apache-2.0.txt. These portions
+  were changed for this application.

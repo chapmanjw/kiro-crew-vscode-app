@@ -327,9 +327,10 @@ authority `127.0.0.1:<port>`. The gateway gives the launcher a new `PORT` on
 every start, so the workbench is served from a second listener whose port is
 kept in `data/state/frame.json`. The next start binds the same port again (a
 new one only if something else holds it), so the frame origin is unchanged.
-The `/vsc-<key>` path key is new on every launcher run and never written to
-disk: `data/` is readable by Kiro Crew agents, and the key with the port would
-open the workbench, terminals included, without any Kiro Crew approval. A file
+The `/vsc-<key>` path key is new on every launcher run and is not written to
+`data/`, which Kiro Crew agents can read. On the gateway route (0.7.3) Kiro Crew
+writes each routed path, key included, to its security event log, which agents can
+also read. `docs/relay.md` says what that allows. A file
 from an earlier 0.3.0 build that still holds a key is rewritten with the port
 only. VS Code keys its browser state by origin, not by path, so a reload or
 remount of the pane, a VS Code server restart and a launcher restart all
@@ -409,6 +410,21 @@ the bridge sends commands only to the extension host that said hello last.
   hidden, not removed, and lose keyboard focus. A tab's frame is reloaded only
   for Reload this tab, a restarted server or a restarted backend (a new run
   id), and a hidden tab's only when it is next shown.
+- Route to the workbench. The page first asks the frame port, with a hidden frame of
+  `/_vscp-probe` (2.5 s). When that answers, the workbench loads from
+  `127.0.0.1:<frame port>`. When it does not, a page at a loopback name loads it from the
+  app's web origin (see "Using the app on a Remote Crew"), and any other address shows
+  "VS Code cannot load at this address" with the port forward that works (0.7.1). Since
+  0.7.3 any other address first asks the gateway route (see "VS Code through the dashboard's own
+  address"): the page loads `/api/apps/vscode-pane/_vscp-relay-probe` and, when this
+  launcher run's id comes back, frames the workbench from the dashboard's own address, with
+  nothing to set up beyond the app's trust prompt, and shows "Finding a route to VS Code..."
+  meanwhile. Only when that route is not there does the notice appear, with the reason. Since
+  0.7.2 the notice also offers **Set up a tunnel**: a second https tunnel that you run
+  for VS Code, in front of a loopback port the launcher opens. Once the address is saved
+  and the page's three checks pass, the frame loads from the tunnel's address. See
+  "VS Code through a tunnel of your own". `GET /api/session` carries the inputs to this
+  choice as `webOrigin`, `relay` and `tunnel`.
 - Open in Code chip in the chat composer. `contributes.sessionControls` adds a
   "Open in Code" chip to the composer shelf, before the agent chip ("Ultra Mode")
   and the project chip. Kiro Crew mounts the control when the chip is clicked

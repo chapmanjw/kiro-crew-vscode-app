@@ -34,6 +34,13 @@ backend/launcher.mjs  on 127.0.0.1:<PORT>   (Node built-ins only, supervised by 
  |   /_vscode-cli/mint-key   the workbench's secret-storage key (frame port)
  |   http://<secret>.localhost:<kc port>/*   the Kiro Crew tunnel: the live
  |                 dashboard, HTTP + WebSocket, holding the tab's session
+ |   127.0.0.1:<tunnel port>   only after "Set up a tunnel": what a second https
+ |                 tunnel run by the user forwards to (lib/tunnel.mjs); the
+ |                 workbench, its overlay and the chat, for the saved address only
+ |   127.0.0.1:<frame port>, a request the gateway route relayed (X-Vscp-Relay: 1):
+ |                 the workbench served as on the web origin, told the address and
+ |                 path prefix the browser used, cookies under /api/apps/vscode-pane/
+ |                 (backend/gateway_relay.py, lib/relay.mjs)
  |
  |  spawns and restarts                                  long poll + events
  v                                                            ^
@@ -185,6 +192,9 @@ gateways send.
 | `POST /api/crew/view` `{action: "reveal", tab?}` or `{action: "move", to}` | open the front tab's "Kiro Crew" view, or move the view to `auxiliarybar`, `sidebar` or `panel` (`vscode.moveViews`) |
 | `POST /api/kc/sign-in` `{url, via?}` or `{error, via?}` | hand the tunnel a sign-in link (the page's mint, or a paste), or report why the page could not mint one |
 | `POST /api/kc/disconnect` | sign VS Code's Kiro Crew tab out (see "The Kiro Crew tab") |
+| `GET /api/tunnel` | the tunnel route's state: `{enabled, port, origin, dashboards, manifest: {state, file, error}, refusal}`. Nothing in it is secret |
+| `POST /api/tunnel` `{enable?, origin?, dashboard?}` | `enable: true` opens the loopback port with no address yet (nothing is served until one is saved); `origin` saves the tunnel's address (an https host, checked the way Kiro Crew checks a frame source; a change closes sockets opened for the old one and updates `app.json` of an installed copy); `dashboard` adds the https origin of the page that frames it (at most four kept). One of the three is required |
+| `POST /api/tunnel/off` | close the port, forget the address and the dashboards, remove the line this app added to `app.json`, delete `data/state/tunnel.json` |
 | `GET /api/bridge/kc?tab=<id>` | the tunnel origin, sign-in state and what the window's Kiro Crew view frames for its tab (`embedPath`: `/embed/chat/<key>?sid=<key>` for a chat's tab, `/embed/sessions` otherwise); creates nothing; bridge header |
 | `POST /api/bridge/kc/sign-in` `{url}`, `POST /api/bridge/kc/connect`, `POST /api/bridge/kc/disconnect` | the tab's paste field, Connect button and Disconnect action; bridge header |
 | `POST /api/secret-probe` `{op: "set", value}` or `{op: "get"}` | store or read one fixed probe value in the bridge's own `context.secrets`; the smoke test uses it to prove secrets persist. Nothing else in secret storage is reachable |
@@ -213,6 +223,27 @@ to find out whether its browser can reach it, `host` names the app's web origin,
 and `gatewayPort` is the dashboard's own port on this machine, which the page
 puts in the port forward it suggests to a viewer that has no route (see "Using
 the app on a Remote Crew").
+
+It carries `relay: {prefix}` too, where the gateway mounts the app's route module
+(`/api/apps/vscode-pane`). The page uses it to build the workbench's address under the
+dashboard's own origin and to find out, with `GET <prefix>/_vscp-relay-probe`
+through the gateway, whether the route is loaded (see "VS Code through the dashboard's own
+address"). The route module is named in `app.json` under `backend.hooks` and run by the
+gateway, not by the launcher. It reads the frame port from `data/state/frame.json`, which
+the launcher writes (`{"port": N}`, owner-only), and talks to that port with two headers of its
+own, `X-Vscp-Relay: 1` and `X-Vscp-Public-Origin: <the dashboard's origin>`. A request that has
+the first is served by `handleRelay` in `backend/launcher.mjs`: only on a loopback Host that is
+not a webview's, only the workbench's key path, the mint route, `/_vscp-relay-probe`,
+`_vscp-kc.js` and `_vscp-kc/state`, and a WebSocket only with no `Origin` or the frame's own `Origin`. The main
+API port ignores the header.
+
+It also carries `tunnel`, the body of `GET /api/tunnel`. `manifest.state` is
+`off`, `declared` (the installed `app.json` lists the address), `not_installed`
+(a checkout, which is never edited), `refused` or `unreadable`. `refusal`
+is the newest request the port turned away, `{reason, host, origin,
+forwardedHost, websocket, at}`, which the pane uses to say which header
+differed; it is cleared when the address changes or the tunnel is turned off.
+The route's rules and the pane's checks are in "VS Code through a tunnel of your own".
 
 Every `/api/bridge/*` call names its VS Code window (`X-Kiro-Bridge-Host`, one
 id per extension host), and the native chat routes check the folder against

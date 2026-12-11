@@ -1,0 +1,708 @@
+{
+ "about": "What Kiro Crew's own check (kiro_crew/apps/app_hosts.py frame_origin_refusal, 0.13.1.2) says about each input as typed, and about what parseShareOrigin makes of it. Regenerate by running that function over the inputs. test/tunnel.test.mjs checks that the JS port never accepts an address the gateway refuses, and accepts and leaves alone every input the gateway accepts.",
+ "gateway": "0.13.1.2",
+ "rows": [
+  {
+   "in": "https://example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://ide.example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://ide.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://a.b.c.d.example.test",
+   "gatewayAcceptsInput": true,
+   "out": "https://a.b.c.d.example.test",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://EXAMPLE.com",
+   "gatewayAcceptsInput": false,
+   "out": "https://example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://example.com/",
+   "gatewayAcceptsInput": false,
+   "out": "https://example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://example.com:443",
+   "gatewayAcceptsInput": false,
+   "out": "https://example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://example.com:8443",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://example.com/path",
+   "gatewayAcceptsInput": false,
+   "out": "https://example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://example.com?x=1",
+   "gatewayAcceptsInput": false,
+   "out": "https://example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://example.com#f",
+   "gatewayAcceptsInput": false,
+   "out": "https://example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://user@example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://user:pw@example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "http://example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "example.com",
+   "gatewayAcceptsInput": false,
+   "out": "https://example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "//example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://.",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://example..com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://-a.example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://a-.example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://a_b.example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://localhost",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://foo.localhost",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://a.b.localhost",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://127.0.0.1",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://10.0.0.1",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://1.2.3.4",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://[::1]",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://123.example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://123.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://example.123",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://co.uk",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://example.co.uk",
+   "gatewayAcceptsInput": true,
+   "out": "https://example.co.uk",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://github.io",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://foo.github.io",
+   "gatewayAcceptsInput": true,
+   "out": "https://foo.github.io",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://cloudfront.net",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://x.cloudfront.net",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.cloudfront.net",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://web.app",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://x.web.app",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.web.app",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://ac.jp",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://com.au",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://example.com.au",
+   "gatewayAcceptsInput": true,
+   "out": "https://example.com.au",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://*.example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://example.com.",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://ex ample.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://xn--bcher-kva.example",
+   "gatewayAcceptsInput": true,
+   "out": "https://xn--bcher-kva.example",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://bücher.example",
+   "gatewayAcceptsInput": false,
+   "out": "https://xn--bcher-kva.example",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://ß.example",
+   "gatewayAcceptsInput": false,
+   "out": "https://xn--zca.example",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://example.com\\@evil.test",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://a.b",
+   "gatewayAcceptsInput": true,
+   "out": "https://a.b",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://aa.bb",
+   "gatewayAcceptsInput": true,
+   "out": "https://aa.bb",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://co.bb",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://com.cn",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://ide.example.com ",
+   "gatewayAcceptsInput": false,
+   "out": "https://ide.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "HTTPS://ide.example.com",
+   "gatewayAcceptsInput": false,
+   "out": "https://ide.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://IDE.Example.COM",
+   "gatewayAcceptsInput": false,
+   "out": "https://ide.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://tunnel-host.example.test",
+   "gatewayAcceptsInput": true,
+   "out": "https://tunnel-host.example.test",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://my-box.tail1234.test",
+   "gatewayAcceptsInput": true,
+   "out": "https://my-box.tail1234.test",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://tunnel.example.test",
+   "gatewayAcceptsInput": true,
+   "out": "https://tunnel.example.test",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.ngrok.io",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.ngrok.io",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.ngrok-free.app",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.ngrok-free.app",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.pages.dev",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.pages.dev",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.workers.dev",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.workers.dev",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.vercel.app",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.vercel.app",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.netlify.app",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.netlify.app",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.herokuapp.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.herokuapp.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "ide.example.com",
+   "gatewayAcceptsInput": false,
+   "out": "https://ide.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "ide.example.com:8443",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "http://ide.example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "ftp://ide.example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "javascript:alert(1)",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://ide.example.com/vsc-abc/?folder=x",
+   "gatewayAcceptsInput": false,
+   "out": "https://ide.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://ide.example.com/#x",
+   "gatewayAcceptsInput": false,
+   "out": "https://ide.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.y.example.com:443",
+   "gatewayAcceptsInput": false,
+   "out": "https://x.y.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://X.Y.example.com:443/",
+   "gatewayAcceptsInput": false,
+   "out": "https://x.y.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "  https://ide.example.com  ",
+   "gatewayAcceptsInput": false,
+   "out": "https://ide.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://ide.example.com\t",
+   "gatewayAcceptsInput": false,
+   "out": "https://ide.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://ide.example.com\n",
+   "gatewayAcceptsInput": false,
+   "out": "https://ide.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://例え.jp",
+   "gatewayAcceptsInput": false,
+   "out": "https://xn--r8jz45g.jp",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://xn--r8jz45g.jp",
+   "gatewayAcceptsInput": true,
+   "out": "https://xn--r8jz45g.jp",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://a.co.uk",
+   "gatewayAcceptsInput": true,
+   "out": "https://a.co.uk",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://co.uk.example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://co.uk.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://localhost.example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://localhost.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.local",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.local",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.test",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.test",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.test",
+   "gatewayAcceptsInput": true,
+   "out": "https://x.test",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://1.example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://1.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://0x7f.example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://0x7f.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://x.0",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://999.999.999.999",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://256.1.1.1",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://example.com:",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://:443",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://.example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://example.com..",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://exa mple.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://ex%61mple.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://%65xample.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://example.com%2Fx",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https:example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https:/example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https:///example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://user@",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://@example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://example.com@",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://[2001:db8::1]",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://[::ffff:127.0.0.1]",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://-.example.com",
+   "gatewayAcceptsInput": false,
+   "out": null,
+   "gatewayAcceptsOut": null
+  },
+  {
+   "in": "https://a-b.example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://a-b.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://a--b.example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://a--b.example.com",
+   "gatewayAcceptsOut": true
+  },
+  {
+   "in": "https://xn--a.example.com",
+   "gatewayAcceptsInput": true,
+   "out": "https://xn--a.example.com",
+   "gatewayAcceptsOut": true
+  }
+ ]
+}

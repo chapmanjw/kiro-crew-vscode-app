@@ -334,6 +334,8 @@ export function tabFrameKey({ id, nonce = 0, instance = '', generation = 0, mode
 export function frameUrlFor(url, session, mode, loc) {
   if (!url || mode === 'none') return null;
   if (mode === 'origin') return webOriginUrl({ ...(session || {}), url }, loc) || null;
+  if (mode === 'relay') return relayUrl(session, url, loc);
+  if (mode === 'tunnel') return tunnelUrl({ ...(session || {}), url });
   return url;
 }
 
@@ -443,11 +445,258 @@ export function webOriginUrl(session, loc) {
   }
 }
 
-/** The URL to load for the probe's verdict: 'frame' keeps `session.url`, 'origin' uses the web origin, 'none' loads nothing. */
+/** The URL to load for the probe's verdict: 'frame' keeps `session.url`, 'origin' uses the web origin, 'relay' the gateway route, 'tunnel' the VS Code tunnel, 'none' loads nothing. */
 export function chooseFrameUrl(session, mode, loc) {
   if (!session || !session.url || mode === 'none') return null;
   if (mode === 'origin') return webOriginUrl(session, loc) || null;
+  if (mode === 'relay') return relayUrl(session, session.url, loc);
+  if (mode === 'tunnel') return tunnelUrl(session);
   return session.url;
+}
+
+// ---------------------------------------------------------------------------
+// The gateway route (backend/gateway_relay.py). The Kiro Crew gateway loads a module of the
+// app that relays /api/apps/<app>/vsc-<key>/... (HTTP and WebSocket) to the launcher, so the
+// workbench reaches a browser the way the dashboard does, through its tunnel or its forward,
+// with nothing to set up. `session.relay` is {prefix}; the page asks the route whether it is
+// there and, when it is, frames the workbench from the dashboard's own origin.
+
+/** Where the gateway mounts the app's routes (`/api/apps/<app>`), from `session.relay`, or null. */
+export function relayPrefix(session) {
+  const p = session && session.relay && session.relay.prefix;
+  return typeof p === 'string' && /^\/api\/apps\/[a-z0-9][a-z0-9_-]*$/.test(p) ? p : null;
+}
+
+/**
+ * The workbench URL through the route: the dashboard's own origin (`loc.origin`), the
+ * app's prefix, then the path and query of `url` (a tab's workbench URL) with the
+ * dashboard's origin added as `vscpOrigin`. The route needs that origin to tell the workbench
+ * where to connect back to, and a page opened with no Referer (a tab of its own) has no other way
+ * to say it. null when the session has no route or `url` is not a workbench URL.
+ */
+export function relayUrl(session, url, loc) {
+  const prefix = relayPrefix(session);
+  if (!prefix || !url || !loc || !/^https?:\/\/[^/]+$/.test(String(loc.origin || ''))) return null;
+  try {
+    const u = new URL(url);
+    if (!/^\/vsc-[A-Za-z0-9_-]+\/$/.test(u.pathname)) return null;
+    const search = `${u.search}${u.search ? '&' : '?'}vscpOrigin=${encodeURIComponent(loc.origin)}`;
+    return `${loc.origin}${prefix}${u.pathname}${search}${u.hash}`;
+  } catch {
+    return null;
+  }
+}
+
+/** The page's check that the route works from this browser to the launcher: a file under the key that answers with this run's id. */
+export function relayProbeUrl(session, loc) {
+  const prefix = relayPrefix(session);
+  if (!prefix || !session || !session.url || !loc || !/^https?:\/\/[^/]+$/.test(String(loc.origin || ''))) return null;
+  try {
+    const base = new URL(session.url).pathname.replace(/\/$/, '');
+    return /^\/vsc-[A-Za-z0-9_-]+$/.test(base) ? `${loc.origin}${prefix}/_vscp-relay-probe` : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the probe found, as one word. `answer` is `{status, body}` of the probe request, or
+ * `{status: 0}` when nothing came back. 'ok' is this launcher run's own id coming back through
+ * the gateway: the route is loaded, the browser is signed in, and the launcher answers.
+ */
+export function relayVerdict(answer, instance) {
+  const status = answer && Number.isInteger(answer.status) ? answer.status : 0;
+  if (status === 200) return String(answer.body || '').trim() === String(instance || '') && instance ? 'ok' : 'stale';
+  if (status === 404) return 'missing';
+  if (status === 401 || status === 403) return 'refused';
+  if (status === 502 || status === 503) return 'down';
+  return status === 0 ? 'silent' : 'error';
+}
+
+/** One sentence for the notice on why the route is not in use, or '' when it is (or is being asked about). */
+export function relayAdvice(verdict) {
+  switch (verdict) {
+    case 'missing':
+      return 'The Kiro Crew gateway has no route for VS Code. It adds one when it loads this app\'s gateway module, which needs the app to be enabled and trusted, and a Kiro Crew that loads app routes. Update the app and approve its trust prompt, then check again. If there is still none, turn the app off and on once.';
+    case 'refused':
+      return 'The Kiro Crew gateway refused the route. VS Code through the gateway is only for the machine owner\'s own dashboard session. If that is you, sign in to the dashboard again, then check again.';
+    case 'down':
+      return 'The gateway has the route, but VS Code is not answering behind it yet. Check again in a moment.';
+    case 'stale':
+      return 'The route answered for an older run of VS Code. Check again.';
+    case 'silent':
+      return 'The route did not answer.';
+    case 'error':
+      return 'The route answered with something unexpected.';
+    default:
+      return '';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The tunnel route (backend/lib/tunnel.mjs). A dashboard at an https address has
+// no route to the workbench of its own; the user runs a second HTTPS tunnel to a
+// loopback port the launcher opens, and the page frames the tunnel's address.
+// `session.tunnel` is {enabled, port, origin, dashboards, manifest:{state, file, error}}.
+
+/**
+ * Whether the page should try the saved tunnel. Only when the route to the workbench has been checked and
+ * found not to work, so a saved tunnel never receives this run's key while the preferred route is pending.
+ */
+export function wantTunnelFor({ reachBase, relayGood, relayPending, tunnel, tunnelAddr }) {
+  return reachBase === 'none' && !relayGood && !relayPending && !!tunnel && !!tunnel.enabled && !!tunnelAddr;
+}
+
+/** The tunnel's origin as `/api/session` reports it (`https://host`), or null. */
+export function tunnelOrigin(session) {
+  const o = session && session.tunnel && session.tunnel.origin;
+  if (typeof o !== 'string') return null;
+  try {
+    const u = new URL(o);
+    return u.protocol === 'https:' && u.origin === o && !u.username && !u.password ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The workbench's key path without its trailing slash (`/vsc-<key>`), from `session.url`; null when there is none. */
+function keyPath(session) {
+  if (!session || !session.url) return null;
+  try {
+    const p = new URL(session.url).pathname.replace(/\/$/, '');
+    return /^\/vsc-[A-Za-z0-9_-]+$/.test(p) ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The workbench URL on the tunnel: its origin plus the path and query of
+ * `session.url`. null when no tunnel address is saved or the URL has no key path.
+ */
+export function tunnelUrl(session) {
+  const origin = tunnelOrigin(session);
+  if (!origin || !session.url || !keyPath(session)) return null;
+  try {
+    const u = new URL(session.url);
+    return `${origin}${u.pathname}${u.search}`;
+  } catch {
+    return null;
+  }
+}
+
+/** A page of the launcher's on the tunnel, under the key: `ping` (an image), `tunnel-probe` (framed) or `tunnel` (open it to sign in). */
+export function tunnelPageUrl(session, name) {
+  const origin = tunnelOrigin(session);
+  const base = keyPath(session);
+  if (!origin || !base || !/^[a-z-]+$/.test(name)) return null;
+  return `${origin}${base}/_vscp-${name}`;
+}
+
+/** What the page's checks found, as one verdict: 'unreachable', 'needs_approval', 'blocked' or 'ok'. */
+export function tunnelVerdict({ pingOk, frame }) {
+  if (!pingOk) return 'unreachable';
+  if (frame === 'ok') return 'ok';
+  return frame === 'violation' ? 'needs_approval' : 'blocked';
+}
+
+/** How long a refusal stays worth mentioning. */
+const REFUSAL_FRESH_MS = 10 * 60 * 1000;
+
+/**
+ * One sentence on the newest request the tunnel's port refused (`session.tunnel.refusal`,
+ * from the launcher), or '' when there is none, it is old, or it needs no words. A request
+ * that reached the port and was refused tells which of Host, X-Forwarded-Host and Origin
+ * differed from the saved address, which is what a tunnel that "answers" but is not
+ * accepted needs to be fixed.
+ */
+function refusalNote(refusal, origin, port, now) {
+  if (!refusal || typeof refusal.reason !== 'string' || !origin) return '';
+  const at = Date.parse(refusal.at);
+  if (!Number.isFinite(at) || now - at > REFUSAL_FRESH_MS || at - now > 60_000) return '';
+  const host = origin.slice('https://'.length);
+  const shown = (v) => (typeof v === 'string' ? `"${v}"` : 'missing');
+  const lead = `Something reached port ${port} and was refused:`;
+  switch (refusal.reason) {
+    case 'host':
+      return `${lead} its Host header was ${shown(refusal.host)}, and the port takes only localhost:${port} or ${host}.`;
+    case 'forwarded host':
+      return `${lead} the tunnel said the browser used the host ${shown(refusal.forwardedHost)} (X-Forwarded-Host), and the saved address is ${host}. Save the address the tunnel serves.`;
+    case 'origin':
+      return `${lead} the browser's Origin was ${shown(refusal.origin)}, and the saved address is ${origin}. Save the address your browser shows for the tunnel.`;
+    case 'origin missing':
+      return `${lead} ${refusal.websocket ? 'a WebSocket' : 'a request that changes something'} arrived with no Origin header. The tunnel may be removing it.`;
+    default:
+      return '';
+  }
+}
+
+/**
+ * The setup panel's content for the saved tunnel: what to start, the three checks and
+ * their state, and what to do about the one that failed. `check` is the page's last
+ * verdict ('checking', 'unreachable', 'needs_approval', 'blocked', 'ok') or null.
+ *
+ * @returns {{port:string, origin:string|null, intro:string, checks:{id:string, title:string, state:'todo'|'wait'|'ok'|'fail', detail:string}[], manifestNote:string, problem:string|null}}
+ */
+export function tunnelAdvice(session, check, now = Date.now()) {
+  const t = (session && session.tunnel) || {};
+  const origin = tunnelOrigin(session);
+  const port = Number.isInteger(t.port) && t.port > 0 ? String(t.port) : '<port>';
+  const target = origin || 'the tunnel';
+  const manifest = t.manifest || {};
+  let manifestNote = '';
+  if (origin) {
+    if (manifest.state === 'declared') {
+      manifestNote = 'The app has asked Kiro Crew to allow it; Kiro Crew picks the request up within about 15 seconds.';
+    } else if (manifest.state === 'not_installed') {
+      manifestNote = `This copy of the app is not installed in Kiro Crew, so it cannot ask for the address itself. Add "${origin}" to ui.frameSources in ${manifest.file || 'app.json'} and update the app.`;
+    } else if (manifest.state === 'refused' || manifest.state === 'unreadable') {
+      manifestNote = `The app could not add the address to its app.json (${manifest.error || manifest.state}). Add "${origin}" to ui.frameSources in ${manifest.file || 'app.json'} yourself, then update the app.`;
+    }
+  }
+  // The state of [answers, allowed, loads] for each verdict: the checks run in that order and stop at the first that fails.
+  const STATES = {
+    checking: ['wait', 'todo', 'todo'],
+    unreachable: ['fail', 'todo', 'todo'],
+    needs_approval: ['ok', 'fail', 'todo'],
+    blocked: ['ok', 'ok', 'fail'],
+    ok: ['ok', 'ok', 'ok'],
+  };
+  const states = (origin && STATES[check]) || ['todo', 'todo', 'todo'];
+  const checks = [
+    {
+      id: 'answers',
+      title: 'The tunnel answers',
+      state: states[0],
+      detail: `Nothing answered at ${target}. Check that the tunnel is running and forwards to port ${port}. If it asks you to sign in, open it in a tab, sign in, and come back. ${refusalNote(t.refusal, origin, port, now)}`.trim(),
+    },
+    {
+      id: 'allowed',
+      title: 'Kiro Crew allows this address',
+      state: states[1],
+      detail: `Kiro Crew has not allowed ${target} to appear inside this page yet. ${manifestNote} Approve it under Embedded sites on the app's page, then reload this page.`.replace(/\s+/g, ' ').trim(),
+    },
+    {
+      id: 'loads',
+      title: 'VS Code loads through the tunnel',
+      state: states[2],
+      detail: Array.isArray(t.dashboards) && t.dashboards.length === 0
+        // Only a page at an https address is recorded as one that may frame the tunnel, and every https page that saves or checks the tunnel is.
+        ? 'The tunnel answers, but it is set to be shown only inside pages at an https address, and this page is not at one. Open VS Code in its own tab instead.'
+        : 'The tunnel answers, but VS Code could not be shown inside this page. Reload this page. If that does not help, open VS Code in its own tab.',
+    },
+  ];
+  const failed = checks.find((c) => c.state === 'fail');
+  return {
+    port,
+    origin,
+    intro:
+      `Start a tunnel that forwards an https address to http://127.0.0.1:${port} on the machine that runs Kiro Crew, and keep it running. ` +
+      'It must sign you in and admit only you, because whoever it admits gets VS Code, which includes a terminal that runs as you.',
+    checks,
+    manifestNote,
+    problem: failed ? failed.id : null,
+  };
 }
 
 /**

@@ -26,7 +26,9 @@ import { Bridge } from './lib/bridge.mjs';
 import { BRIDGE_ID, bridgeFolderName, upsertBridgeEntry, staleBridgeFolders } from './lib/extensions.mjs';
 import { createFrameProxy, isLoopbackHost, isWebviewHost, isWebOriginHost, webviewRequestAllowed, upgradeAllowed } from './lib/frameproxy.mjs';
 import { MINT_PATH, loadServerHalf, clientHalfFrom, mintKey, mintAllowed, viewerCookieHeader, viewerOk } from './lib/secretkey.mjs';
+import { PING_NAME, PROBE_NAME, SIGNIN_NAME, PING_GIF, parseShareOrigin, parseDashboardOrigin, parseTunnelState, serializeTunnelState, withDashboard, frameAncestorsValue, tunnelRequestVerdict, syncManifest, atomicWrite, probePage, signInPage } from './lib/tunnel.mjs';
 import { overlayScript } from './lib/overlay.mjs';
+import { relayClaim } from './lib/relay.mjs';
 import { diagnose, addAllowedPort, listedPorts, validPort, PORTS_VAR } from './lib/weborigin.mjs';
 import { parseCrewViewRequest, parseSecretProbe } from './lib/crewview.mjs';
 import { createKcProxy } from './lib/kcproxy.mjs';
@@ -109,6 +111,14 @@ const FRAME_KEY = frameState.key;
 const BASE_PATH = `/vsc-${FRAME_KEY}`;
 // What the gateway-relay diagnosis asks for on the web origin (lib/weborigin.mjs).
 const WEB_PROBE_PATH = `${BASE_PATH}/_vscp-probe`;
+// The tunnel route (lib/tunnel.mjs): a second HTTPS tunnel, run by the user, in front
+// of a loopback port of its own, for a dashboard reached at an https address. Off until
+// the page saves an address; data/state/tunnel.json keeps the port and the address.
+const TUNNEL_STATE_FILE = path.join(DATA_DIR, 'state', 'tunnel.json');
+const tunnelState = parseTunnelState(readText(TUNNEL_STATE_FILE));
+let tunnelPort = 0; // the port the tunnel's listener has now; 0 while it is not listening
+let tunnelManifest = { state: 'off', file: null, error: null }; // what the last edit of app.json's ui.frameSources found
+let tunnelRefusal = null; // the newest request the port refused as not being the saved tunnel's: {reason, host, origin, forwardedHost, websocket, at}
 // Identifies this launcher run in /api/session; the page reloads its kept-alive
 // frame when it changes.
 const RUN_ID = randomSecret(9);
@@ -851,6 +861,11 @@ function sessionBody(folderParam) {
     // `gatewayPort` is the dashboard's own port here, which the page names in the
     // port forward it suggests to a viewer that has no route at all.
     webOrigin: { host: `${APP_NAME}.apps.localhost`, probe: PROBE_PATH, gatewayPort: gatewayUrl ? Number(gatewayUrl.port || 80) : null },
+    // The VS Code tunnel route (lib/tunnel.mjs): the port it forwards to, the saved address, and whether app.json lists it.
+    tunnel: tunnelBody(),
+    // The gateway route (backend/gateway_relay.py): where the gateway mounts it, which the page frames
+    // the workbench under when its browser has no route of its own. The page asks it whether it is there.
+    relay: { prefix: `/api/apps/${APP_NAME}` },
     // 'install-server' while the page should offer to download the server.
     action: state.needsInstall && !state.installing ? 'install-server' : null,
     server: state.build ? { source: state.build.source, commit: state.build.commit, name: state.build.name || null, startedAt: state.startedAt, owned: serverOwned() } : null,
@@ -1015,8 +1030,9 @@ const kc = gatewayUrl
     gatewayPort: Number(gatewayUrl.port || 80),
     stateFile: KC_STATE_FILE,
     css: () => tunnelCss(bootCss(theme, vsTheme, { scheme: false })),
-    // The frame chain: the dashboard, the workbench, the self-hosted webview origins.
-    frameAncestors: () => [...dashboardOrigins(env), `http://127.0.0.1:${framePort}`, `http://*.localhost:${framePort}`, `http://${APP_NAME}.apps.localhost:*`],
+    // The frame chain: the dashboard, the workbench, the self-hosted webview origins,
+    // and on the VS Code tunnel the tunnel's address (the workbench) and the dashboard pages that frame it.
+    frameAncestors: () => [...dashboardOrigins(env), `http://127.0.0.1:${framePort}`, `http://*.localhost:${framePort}`, `http://${APP_NAME}.apps.localhost:*`, ...(tunnelState.origin ? [tunnelState.origin, ...tunnelState.dashboards] : [])],
     log,
     onChange: () => {
       // Every window's Kiro Crew view looks again (signed in or out, or a new origin).
@@ -1109,9 +1125,9 @@ async function kcDoSignIn(link, via) {
  * key, sha256(server half || the browser's HttpOnly client half). Only for the
  * frame's own origin and a request that carries the client half.
  */
-function handleMint(req, res) {
+function handleMint(req, res, via = 'frame') {
   const clientHalf = clientHalfFrom(req.headers.cookie);
-  const ok = mintAllowed({ method: req.method, host: req.headers.host, origin: req.headers.origin, listenPort: framePort, clientHalf, isLoopbackHost, isWebOrigin: isWebOriginHost(req.headers.host, APP_NAME) });
+  const ok = mintAllowed({ method: req.method, host: req.headers.host, origin: req.headers.origin, listenPort: framePort, clientHalf, isLoopbackHost, isWebOrigin: isWebOriginHost(req.headers.host, APP_NAME), tunnelOrigin: via === 'tunnel' ? tunnelState.origin : null });
   req.resume();
   if (!ok.ok) {
     log('refused secret key mint', ok.error, `origin=${String(req.headers.origin || '').slice(0, 80)}`);
@@ -1136,19 +1152,21 @@ function handleProbe(req, res) {
 }
 
 /**
- * Serves only the workbench under its key. On the frame listener the Host must
- * be loopback; on the main listener only the app web origin (<app>.apps.localhost,
- * relayed by the gateway) reaches this, and the same key path guards it.
+ * Serves only the workbench under its key. `via` is how the request got here:
+ * 'frame' (the frame listener, whose Host must be loopback), 'origin' (the main
+ * listener, where only the app web origin, <app>.apps.localhost relayed by the
+ * gateway, reaches this) or 'tunnel' (the VS Code tunnel's listener, which has
+ * already vetted the request). The same key path guards all three.
  */
-function handleFrame(req, res) {
-  const webOrigin = isWebOriginHost(req.headers.host, APP_NAME);
+function handleFrame(req, res, via = isWebOriginHost(req.headers.host, APP_NAME) ? 'origin' : 'frame') {
+  const webOrigin = via !== 'frame';
   // A webview origin gets the webview host files and nothing else.
   if (isWebviewHost(req.headers.host) && !webviewRequestAllowed(req.method, req.url, BASE_PATH)) {
     req.resume();
     return sendJson(res, 403, { error: 'not available to webviews' });
   }
   const url = new URL(req.url, `http://${HOST}`);
-  if (url.pathname === MINT_PATH) return handleMint(req, res);
+  if (url.pathname === MINT_PATH) return handleMint(req, res, via);
   if (req.method === 'GET' && url.pathname === `${BASE_PATH}/`) viewer.via = webOrigin ? 'origin' : 'frame';
   if (url.pathname === PROBE_PATH && !webOrigin && req.method === 'GET' && isLoopbackHost(req.headers.host)) return handleProbe(req, res);
   const route = matchRoute(req.method, url.pathname, BASE_PATH);
@@ -1156,17 +1174,95 @@ function handleFrame(req, res) {
   if (!webOrigin && !isLoopbackHost(req.headers.host)) return sendJson(res, 403, { error: 'bad host' });
   // The page loads each of its tabs with ?vscpTab=<id>; the workbench is told which tab it is.
   const paneTab = req.method === 'GET' && url.pathname === `${BASE_PATH}/` ? validTabId(url.searchParams.get('vscpTab')) : null;
+  if (via === 'tunnel') {
+    // One origin, like the web origin (no per-webview names, the chat overlay and its
+    // viewer cookie), framed only by the dashboard pages that were used to reach it,
+    // and told the address the browser used, whatever Host the tunnel dialled.
+    return frameProxy.handleRequest(req, res, {
+      webOrigin: true,
+      paneTab,
+      setCookies: [viewerCookieHeader(VIEWER_SECRET)],
+      scriptSrc: `${BASE_PATH}/_vscp-kc.js`,
+      frameAncestors: frameAncestorsValue(tunnelState.dashboards),
+      forwardedHost: tunnelHost(),
+    });
+  }
   return frameProxy.handleRequest(req, res, webOrigin
     ? { webOrigin, paneTab, setCookies: [viewerCookieHeader(VIEWER_SECRET)], scriptSrc: `${BASE_PATH}/_vscp-kc.js` }
     : { webOrigin, paneTab });
 }
 
 /**
- * A request on the app's web origin: the workbench (and its two files for the
- * chat overlay) under the key path, the key mint route, and for every other path
- * the Kiro Crew chat, served only to a browser that holds the viewer cookie.
+ * A request the gateway route relayed to the frame port (backend/gateway_relay.py, lib/relay.mjs).
+ * The browser reached the dashboard some way that does not reach this machine's loopback (its
+ * tunnel, an ssh forward), and the dashboard carries the workbench the same way, under
+ * /api/apps/<app>/. It is served like the web origin (one origin with the dashboard, so no
+ * per-webview names and the chat drawn over the Kiro Crew tab by the overlay), told the address
+ * and path prefix the browser used, and given cookies scoped to the app's path. The same key path
+ * guards it, and the frame port's own Host rule applies.
  */
-function handleWebOrigin(req, res) {
+function handleRelay(req, res, claim) {
+  // The route always dials 127.0.0.1:<port>. A webview's own name (<uuid>.localhost) is loopback too, and
+  // is never the gateway: the frame port gives it the webview host files and nothing else.
+  if (!isLoopbackHost(req.headers.host) || isWebviewHost(req.headers.host)) {
+    req.resume();
+    return sendJson(res, 403, { error: 'bad host' });
+  }
+  const url = new URL(req.url, `http://${HOST}`);
+  const p = url.pathname;
+  if (p === MINT_PATH) return handleMint(req, res, 'frame');
+  // The page's check that the route reaches this launcher: this run's id, nothing else. It is outside
+  // the key path, so the gateway never logs the workbench key on a probe.
+  if (req.method === 'GET' && p === '/_vscp-relay-probe') {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(RUN_ID);
+  }
+  if (p !== BASE_PATH && !p.startsWith(`${BASE_PATH}/`)) {
+    req.resume();
+    return sendJson(res, 404, { error: 'not found' });
+  }
+  const publicBase = `${claim.prefix}${BASE_PATH}`;
+  if (req.method === 'GET' && p === `${BASE_PATH}/_vscp-kc.js`) {
+    req.resume();
+    const js = overlayScript(publicBase);
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store', 'content-length': String(Buffer.byteLength(js)) });
+    return res.end(js);
+  }
+  if (req.method === 'GET' && p === `${BASE_PATH}/_vscp-kc/state`) {
+    req.resume();
+    handleKcState(req, res, url, { direct: true }).catch((e) => {
+      log('kc state error', e.message);
+      sendJson(res, 500, { error: 'internal error' });
+    });
+    return undefined;
+  }
+  const route = matchRoute(req.method, p, BASE_PATH);
+  if (route.name !== 'frame') {
+    req.resume();
+    return sendJson(res, 404, { error: 'not found' });
+  }
+  if (req.method === 'GET' && p === `${BASE_PATH}/`) viewer.via = 'origin';
+  const paneTab = req.method === 'GET' && p === `${BASE_PATH}/` ? validTabId(url.searchParams.get('vscpTab')) : null;
+  return frameProxy.handleRequest(req, res, {
+    webOrigin: true,
+    paneTab,
+    setCookies: [viewerCookieHeader(VIEWER_SECRET, { path: `${claim.prefix}/` })],
+    scriptSrc: `${publicBase}/_vscp-kc.js`,
+    forwardedHost: claim.host || undefined,
+    forwardedProto: claim.proto || undefined,
+    forwardedPrefix: publicBase,
+    secretPaths: { mintPath: `${claim.prefix}${MINT_PATH}`, cookiePath: `${claim.prefix}/` },
+  });
+}
+
+/**
+ * A request on the app's web origin, or on the VS Code tunnel (`via` 'tunnel'):
+ * the workbench (and its two files for the chat overlay) under the key path, the
+ * key mint route, and for every other path the Kiro Crew chat, served only to a
+ * browser that holds the viewer cookie.
+ */
+function handleWebOrigin(req, res, via = 'origin') {
   const url = new URL(req.url, `http://${HOST}`);
   const p = url.pathname;
   if (p === BASE_PATH || p.startsWith(BASE_PATH + '/') || p === MINT_PATH) {
@@ -1187,22 +1283,215 @@ function handleWebOrigin(req, res) {
       });
       return undefined;
     }
-    return handleFrame(req, res);
+    return handleFrame(req, res, via);
   }
   if (!kc || !kc.port || !viewerOk(req.headers.cookie, VIEWER_SECRET)) {
     req.resume();
     return sendJson(res, 404, { error: 'not found' });
   }
-  return kc.serveShared(req, res);
+  return kc.serveShared(req, res, via === 'tunnel' ? tunnelState.origin : true);
+}
+
+// ------------------------------------------------------------ the VS Code tunnel
+//
+// A loopback port of its own for the second HTTPS tunnel the user runs (lib/tunnel.mjs
+// has the rules). Everything that arrives there is tunnel traffic, so the request is
+// vetted before anything else (Host, Origin, X-Forwarded-Host), and what it may reach is
+// what the app web origin serves: the workbench under its key, the chat overlay's files,
+// and the Kiro Crew chat for a browser that holds the viewer cookie.
+
+const tunnelSockets = new Set();
+
+/** The saved address's host name, or ''. */
+function tunnelHost() {
+  return tunnelState.origin ? tunnelState.origin.slice('https://'.length) : '';
+}
+
+function tunnelVerdict(req, upgrade = false) {
+  return tunnelRequestVerdict(
+    { method: req.method, host: req.headers.host, origin: req.headers.origin, xForwardedHost: req.headers['x-forwarded-host'], upgrade },
+    { origin: tunnelState.origin, port: tunnelPort },
+  );
+}
+
+/** A header value as short printable text, or null when the request did not send it. */
+const headerText = (v) => (v === undefined ? null : String(Array.isArray(v) ? v[0] : v).replace(/[^\x20-\x7e]/g, '?').slice(0, 80));
+
+/**
+ * Keep what the newest refused request looked like, so the page can tell the user why a
+ * tunnel that answers is not accepted (a Host, Origin or X-Forwarded-Host that is not the
+ * saved address). Header values are the sender's own; they are shown to the owner only.
+ */
+function noteTunnelRefusal(req, verdict, websocket) {
+  log(websocket ? 'refused tunnel WebSocket' : 'refused tunnel request', verdict.reason, `host=${headerText(req.headers.host)}`, `origin=${headerText(req.headers.origin)}`, `forwarded=${headerText(req.headers['x-forwarded-host']) || ''}`);
+  // Before an address is saved nothing is "wrong" with a request: there is nothing to match yet.
+  if (verdict.status === 503) return;
+  tunnelRefusal = {
+    reason: verdict.reason,
+    host: headerText(req.headers.host),
+    origin: headerText(req.headers.origin),
+    forwardedHost: headerText(req.headers['x-forwarded-host']),
+    websocket: !!websocket,
+    at: new Date().toISOString(),
+  };
+}
+
+/** One of the launcher's own answers on the tunnel: not cached, not sniffed, framed only by the dashboard pages that were used. */
+function tunnelReply(res, status, headers, body) {
+  res.writeHead(status, {
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'content-security-policy': `frame-ancestors ${frameAncestorsValue(tunnelState.dashboards)}`,
+    ...headers,
+    ...(body !== undefined ? { 'content-length': String(Buffer.byteLength(body)) } : {}),
+  });
+  res.end(body);
+}
+
+function handleTunnel(req, res) {
+  req.on('error', () => {});
+  if (!String(req.url || '').startsWith('/')) {
+    req.resume();
+    return tunnelReply(res, 400, { 'content-type': 'text/plain; charset=utf-8' }, 'bad request');
+  }
+  const v = tunnelVerdict(req);
+  if (!v.ok) {
+    noteTunnelRefusal(req, v, false);
+    req.resume();
+    return tunnelReply(res, v.status, { 'content-type': 'text/plain; charset=utf-8' }, 'refused');
+  }
+  const p = new URL(req.url, `http://${HOST}`).pathname;
+  const head = req.method === 'HEAD';
+  if ((req.method === 'GET' || head) && p.startsWith(`${BASE_PATH}/_vscp-`)) {
+    // The page's setup checks. They sit under the key like the workbench, so a
+    // request that does not know it learns nothing, not even that this is the tunnel.
+    const name = p.slice(BASE_PATH.length + 1);
+    if (name === PING_NAME) return tunnelReply(res, 200, { 'content-type': 'image/gif' }, head ? undefined : PING_GIF);
+    if (name === PROBE_NAME) return tunnelReply(res, 200, { 'content-type': 'text/html; charset=utf-8' }, probePage(RUN_ID, tunnelState.dashboards));
+    if (name === SIGNIN_NAME) return tunnelReply(res, 200, { 'content-type': 'text/html; charset=utf-8' }, signInPage());
+  }
+  return handleWebOrigin(req, res, 'tunnel');
+}
+
+function handleTunnelUpgrade(req, socket, head) {
+  const v = tunnelVerdict(req, true);
+  if (!v.ok) {
+    noteTunnelRefusal(req, v, true);
+    socket.end(`HTTP/1.1 ${v.status === 421 ? '421 Misdirected Request' : v.status === 503 ? '503 Service Unavailable' : '403 Forbidden'}\r\nConnection: close\r\n\r\n`);
+    return;
+  }
+  tunnelSockets.add(socket);
+  socket.on('close', () => tunnelSockets.delete(socket));
+  const p = (req.url || '').split('?')[0];
+  if (p === BASE_PATH || p.startsWith(`${BASE_PATH}/`)) return frameProxy.handleUpgrade(req, socket, head, { forwardedHost: tunnelHost() });
+  // The Kiro Crew chat's WebSocket, for a browser that holds the viewer cookie.
+  if (!kc || !kc.port || !viewerOk(req.headers.cookie, VIEWER_SECRET)) return socket.destroy();
+  return kc.upgradeShared(req, socket, head, tunnelState.origin);
+}
+
+const tunnelServer = http.createServer((req, res) => {
+  try {
+    handleTunnel(req, res);
+  } catch (e) {
+    log('tunnel handler error', e.stack || e.message);
+    if (!res.headersSent) sendJson(res, 500, { error: 'internal error' });
+  }
+});
+tunnelServer.on('upgrade', handleTunnelUpgrade);
+
+/** Write the tunnel's saved settings; true when they are on disk. */
+function saveTunnelState() {
+  try {
+    atomicWrite(TUNNEL_STATE_FILE, serializeTunnelState(tunnelState), 0o600);
+    return true;
+  } catch (e) {
+    log('could not save the tunnel settings', e.code || e.message);
+    return false;
+  }
+}
+
+let tunnelStarting = null; // the pending start, so two requests at once open one port
+
+/** Open the tunnel's port (the saved one when it is free) and keep the one that opened. */
+function startTunnel() {
+  if (tunnelPort) return Promise.resolve(tunnelPort);
+  if (!tunnelStarting) {
+    tunnelStarting = listenOn(tunnelServer, tunnelState.port, 'tunnel')
+      .then((port) => {
+        tunnelPort = port;
+        if (port !== tunnelState.port) {
+          tunnelState.port = port;
+          saveTunnelState();
+        }
+        log('tunnel listening on', `${HOST}:${port}`, tunnelState.origin ? `for ${tunnelState.origin}` : '(no address saved yet)');
+        return port;
+      })
+      .finally(() => {
+        tunnelStarting = null;
+      });
+  }
+  return tunnelStarting;
+}
+
+/** Close the port and every socket that went through it. */
+async function stopTunnel() {
+  for (const s of tunnelSockets) s.destroy();
+  tunnelSockets.clear();
+  tunnelServer.closeAllConnections?.();
+  await new Promise((ok) => tunnelServer.close(() => ok()));
+  tunnelPort = 0;
+}
+
+/**
+ * Keep app.json's ui.frameSources in step with the saved address: the dashboard may
+ * frame an https origin only when an enabled app lists it there and the owner has
+ * approved it (lib/tunnel.mjs). Only an installed copy is edited, and only this
+ * app's own entry. Kiro Crew notices the file within about 15 seconds.
+ */
+function syncTunnelManifest() {
+  const want = tunnelState.origin;
+  const drop = tunnelState.managed && tunnelState.managed !== want ? tunnelState.managed : null;
+  if (!want && !drop) {
+    tunnelManifest = { state: 'off', file: null, error: null };
+    return;
+  }
+  const r = syncManifest(APP_ROOT, { add: want, remove: drop });
+  tunnelManifest = { state: r.state, file: r.file, error: r.error || null };
+  if (r.changed) log('app.json ui.frameSources', want ? `lists ${want}` : 'no longer lists the tunnel', drop ? `(replaced ${drop})` : '');
+  if (r.state === 'declared') {
+    // Only a line this app added is this app's to take out later; an entry the owner already had is kept.
+    const managed = want && (r.added || tunnelState.managed === want) ? want : null;
+    if (managed !== tunnelState.managed) {
+      tunnelState.managed = managed;
+      saveTunnelState();
+    }
+  } else if (r.state !== 'not_installed') {
+    log('could not update app.json ui.frameSources:', r.state, r.error || '');
+  }
+}
+
+/** What /api/session and /api/tunnel tell the page. Nothing in it is secret. */
+function tunnelBody() {
+  return {
+    enabled: !!tunnelPort,
+    port: tunnelPort || null,
+    origin: tunnelState.origin,
+    dashboards: tunnelState.dashboards,
+    manifest: { state: tunnelManifest.state, file: tunnelManifest.file, error: tunnelManifest.error },
+    refusal: tunnelRefusal,
+  };
 }
 
 /** The chat overlay's poll: whether the tab is signed in, and what the page tab's Kiro Crew view shows (nothing is created). */
-async function handleKcState(req, res, url) {
+async function handleKcState(req, res, url, { direct = false } = {}) {
   if (!viewerOk(req.headers.cookie, VIEWER_SECRET)) return sendJson(res, 403, { error: 'no viewer' });
   const id = validTabId(url.searchParams.get('tab'));
   const tab = id ? tabs.get(id) : null;
   const st = kc && kc.port ? kc.status() : null;
-  return sendJson(res, 200, { connected: !!(st && st.connected), tab: tab ? tab.id : null, embed: embedPathFor(tab && tab.session) });
+  // Through the gateway route the chat is the dashboard's own page, shown to a browser the
+  // dashboard has already signed in, so there is no sign-in of the Kiro Crew tunnel to wait for.
+  return sendJson(res, 200, { connected: direct ? true : !!(st && st.connected), tab: tab ? tab.id : null, embed: embedPathFor(tab && tab.session) });
 }
 
 async function handle(req, res) {
@@ -1329,6 +1618,81 @@ async function handle(req, res) {
       if (!gatewayUrl) return sendJson(res, 200, { ...base, state: 'gateway_unreachable', port, detail: 'no gateway address (KIROCREW_GATEWAY_ORIGIN)' });
       const d = await diagnose({ gatewayPort: base.gatewayPort, appName: APP_NAME, port, probePath: WEB_PROBE_PATH, instance: RUN_ID });
       return sendJson(res, 200, { ...base, ...d });
+    }
+    case 'tunnel':
+      return sendJson(res, 200, tunnelBody());
+    case 'tunnelSet': {
+      // Save the tunnel's address, and/or the dashboard page that frames it, or just open the
+      // port (`enable`), so the page can name the port the tunnel has to forward to before there
+      // is an address. Nothing is served until an address is saved.
+      const parsed = parseJson(body);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || (parsed.origin === undefined && parsed.dashboard === undefined && parsed.enable !== true)) {
+        return sendJson(res, 400, { error: 'body must be {origin?, dashboard?, enable?}' });
+      }
+      let origin = tunnelState.origin;
+      if (parsed.origin !== undefined) {
+        const r = parseShareOrigin(parsed.origin);
+        if (r.error) return sendJson(res, 400, { error: r.error });
+        origin = r.origin;
+      }
+      let dashboard = null;
+      if (parsed.dashboard !== undefined) {
+        dashboard = parseDashboardOrigin(parsed.dashboard);
+        if (!dashboard) return sendJson(res, 400, { error: 'dashboard must be the https address of the page that shows VS Code' });
+      }
+      // The tunnel needs an address of its own: the page's would hide Kiro Crew behind this app.
+      if (origin && (origin === dashboard || tunnelState.dashboards.includes(origin))) {
+        return sendJson(res, 400, { error: 'that is the address you use for Kiro Crew; the tunnel for VS Code needs its own address' });
+      }
+      try {
+        await startTunnel();
+      } catch (e) {
+        log('tunnel listener failed', e.message);
+        return sendJson(res, 500, { error: `could not open a port for the tunnel: ${e.code || e.message}` });
+      }
+      const wasOrigin = tunnelState.origin;
+      tunnelState.origin = origin;
+      if (dashboard) tunnelState.dashboards = withDashboard(tunnelState.dashboards, dashboard);
+      saveTunnelState();
+      if (origin !== wasOrigin) {
+        log('tunnel address', origin);
+        // Sockets opened for the old address go with it, and so does what was refused for it.
+        for (const s of tunnelSockets) s.destroy();
+        tunnelSockets.clear();
+        tunnelRefusal = null;
+        syncTunnelManifest();
+      }
+      return sendJson(res, 200, tunnelBody());
+    }
+    case 'tunnelOff': {
+      // Close the port, forget the address, and take this app's line out of app.json. The disabled record is
+      // saved before anything else can fail, so a restart never reopens the address. When the line cannot be
+      // taken out, the record keeps naming it, and the start-up reconcile or a later Off finishes the job.
+      const drop = tunnelState.managed;
+      tunnelState.origin = null;
+      tunnelState.dashboards = [];
+      tunnelState.port = 0;
+      tunnelRefusal = null;
+      const saved = saveTunnelState();
+      await stopTunnel();
+      if (!saved) {
+        return sendJson(res, 500, { ...tunnelBody(), error: 'The listener is closed, but the disabled settings could not be saved. The old address may return after a restart. Fix the settings folder and retry.' });
+      }
+      if (drop) syncTunnelManifest();
+      const kept = !!drop && !['declared', 'not_installed'].includes(tunnelManifest.state);
+      if (kept) {
+        log('tunnel listener closed; app.json still lists the address', tunnelManifest.error || tunnelManifest.state);
+        return sendJson(res, 500, { ...tunnelBody(), error: `The tunnel is closed, but app.json still lists ${drop} (${tunnelManifest.error || tunnelManifest.state}). Turn it off again to take the line out.` });
+      }
+      tunnelManifest = { state: 'off', file: null, error: null };
+      try {
+        fs.rmSync(TUNNEL_STATE_FILE, { force: true });
+      } catch (e) {
+        log('could not remove the tunnel settings', e.code || e.message);
+        return sendJson(res, 500, { ...tunnelBody(), error: 'The tunnel is disabled, but its settings file could not be removed. Fix the settings folder and retry.' });
+      }
+      log('tunnel turned off');
+      return sendJson(res, 200, tunnelBody());
     }
     case 'webOriginAllow': {
       // The page's "Allow port" button: add the port to KIROCREW_ALLOWED_LOOPBACK_PORTS
@@ -1709,7 +2073,10 @@ server.on('upgrade', (req, socket, head) => {
 
 const frameServer = http.createServer((req, res) => {
   try {
-    handleFrame(req, res);
+    // A request the gateway's route relayed (lib/relay.mjs) says so; any other is the frame's own.
+    const claim = relayClaim(req.headers, APP_NAME);
+    if (claim) handleRelay(req, res, claim);
+    else handleFrame(req, res);
   } catch (e) {
     log('frame handler error', e.stack || e.message);
     sendJson(res, 500, { error: 'internal error' });
@@ -1723,10 +2090,19 @@ frameServer.on('upgrade', (req, socket, head) => {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;
   }
+  // Relayed by the gateway's route: the server is told the address and path the browser used.
+  const claim = relayClaim(req.headers, APP_NAME);
+  if (claim) {
+    return frameProxy.handleUpgrade(req, socket, head, {
+      forwardedHost: claim.host || undefined,
+      forwardedProto: claim.proto || undefined,
+      forwardedPrefix: `${claim.prefix}${BASE_PATH}`,
+    });
+  }
   return frameProxy.handleUpgrade(req, socket, head);
 });
 // Long polls and VS Code's long-lived requests must not be cut by Node's defaults.
-for (const s of [server, frameServer]) {
+for (const s of [server, frameServer, tunnelServer]) {
   s.requestTimeout = 0;
   s.headersTimeout = 60_000;
   s.keepAliveTimeout = 5_000;
@@ -1735,27 +2111,32 @@ for (const s of [server, frameServer]) {
 let listenPort = PORT;
 let framePort = 0;
 
-/** Bind the frame listener to its saved port, or a free one when that is taken; save what we got. */
-function listenFrame(preferred) {
+/** Bind `srv` to loopback on its saved port, or a free one when that is taken; the caller saves what it got. */
+function listenOn(srv, preferred, label) {
   return new Promise((resolve, reject) => {
     const tryPort = (p, fallback) => {
       const onError = (e) => {
-        frameServer.off('listening', onListening);
+        srv.off('listening', onListening);
         if (fallback && (e.code === 'EADDRINUSE' || e.code === 'EACCES')) {
-          log('frame port', p, 'unavailable', e.code, '- picking a new one');
+          log(label, 'port', p, 'unavailable', e.code, '- picking a new one');
           tryPort(0, false);
         } else reject(e);
       };
       const onListening = () => {
-        frameServer.off('error', onError);
-        resolve(frameServer.address().port);
+        srv.off('error', onError);
+        resolve(srv.address().port);
       };
-      frameServer.once('error', onError);
-      frameServer.once('listening', onListening);
-      frameServer.listen(p, HOST);
+      srv.once('error', onError);
+      srv.once('listening', onListening);
+      srv.listen(p, HOST);
     };
     tryPort(preferred || 0, !!preferred);
   });
+}
+
+/** Bind the frame listener to its saved port, or a free one when that is taken; save what we got. */
+function listenFrame(preferred) {
+  return listenOn(frameServer, preferred, 'frame');
 }
 
 function shutdown(code = 0) {
@@ -1767,6 +2148,8 @@ function shutdown(code = 0) {
   bridge.cancelWaiters();
   server.close();
   frameServer.close();
+  for (const s of tunnelSockets) s.destroy();
+  tunnelServer.close();
   if (kc) kc.close();
   setTimeout(() => process.exit(code), 200).unref();
 }
@@ -1800,6 +2183,19 @@ server.listen(PORT, HOST, async () => {
     } catch (e) {
       log('kc tunnel could not listen:', e.message);
     }
+  }
+  // The VS Code tunnel's port, when the user turned it on earlier. An Update replaces
+  // app.json, so the line that lets the dashboard frame the address is written again.
+  if (tunnelState.port || tunnelState.origin) {
+    try {
+      await startTunnel();
+      syncTunnelManifest();
+    } catch (e) {
+      log('tunnel listener failed', e.message);
+    }
+  } else if (tunnelState.managed) {
+    // An earlier Off could not take this app's line out of app.json: try again now.
+    syncTunnelManifest();
   }
   log('secret storage key half', secretHalf.created ? `created${secretHalf.restricted ? ' (owner-only)' : ' (could not restrict access)'}` : 'loaded');
   log('launcher listening', `${HOST}:${listenPort}`, 'frame', `${HOST}:${framePort}`, framePort === frameState.port ? '(saved port)' : '(new port)', 'data', DATA_DIR, 'signed', PROXY_SECRET ? 'yes' : 'no');

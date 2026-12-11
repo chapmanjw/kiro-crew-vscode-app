@@ -146,7 +146,9 @@ test('the chat overlay script: base path and extension id are fixed into it, uns
   assert.match(js, /kiro-crew\.kiro-crew-bridge/);
   assert.match(js, /purpose=webviewview/, 'the tab is found by webview purpose, not by text');
   assert.doesNotThrow(() => new Function(js));
-  for (const bad of ['', 'vsc-x', '/vsc x', '/vsc/x', '/vsc-";alert(1);"', null]) assert.throws(() => overlayScript(bad), /bad base path/, String(bad));
+  // Behind the gateway route the base path is nested under the app's prefix.
+  assert.match(overlayScript('/api/apps/vscode-pane/vsc-AbC_123'), /var BASE = "\/api\/apps\/vscode-pane\/vsc-AbC_123";/);
+  for (const bad of ['', 'vsc-x', '/vsc x', '/vsc//x', '/vsc/../x', '/vsc/./x', '/vsc/', '/vsc-";alert(1);"', null]) assert.throws(() => overlayScript(bad), /bad base path/, String(bad));
   assert.throws(() => overlayScript('/vsc-k', 'a";b'), /bad extension id/);
   assert.equal(injectScriptTag('<html><head><title>x</title></head><body></body></html>', '/vsc-k/_vscp-kc.js'), '<html><head><title>x</title><script defer src="/vsc-k/_vscp-kc.js"></script></head><body></body></html>');
   assert.equal(injectScriptTag('<body></body>', '/vsc-k/a.js'), null);

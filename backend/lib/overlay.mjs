@@ -28,7 +28,8 @@ const EXTENSION_ID = 'kiro-crew.kiro-crew-bridge';
 
 /** The overlay script for the workbench served under `basePath` (`/vsc-<key>`). */
 export function overlayScript(basePath, extensionId = EXTENSION_ID) {
-  if (!/^\/[A-Za-z0-9_.-]+$/.test(String(basePath || ''))) throw new Error('bad base path');
+  // Nested behind the gateway route (lib/relay.mjs): /api/apps/<app>/vsc-<key>.
+  if (!/^\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(String(basePath || '')) || String(basePath).split('/').some((s) => /^\.+$/.test(s))) throw new Error('bad base path');
   if (!/^[A-Za-z0-9._-]+$/.test(extensionId)) throw new Error('bad extension id');
   return `(function () {
   'use strict';

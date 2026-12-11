@@ -85,11 +85,14 @@ export function clientHalfFrom(cookieHeader) {
  * workbench script) and the client half (HttpOnly), keeping the half the
  * browser already has so earlier secrets still decrypt.
  */
-export function secretCookies(existingClientHalf) {
+export function secretCookies(existingClientHalf, { mintPath = MINT_PATH, cookiePath = '/' } = {}) {
+  // Behind the gateway route (lib/relay.mjs) the mint path and the cookies' path sit under the app's prefix.
+  if (!/^\/[A-Za-z0-9/_.-]*$/.test(mintPath) || !/^\/[A-Za-z0-9/_.-]*$/.test(cookiePath)) throw new Error('unsafe cookie path');
   const half = existingClientHalf || newKeyPart();
+  const attrs = COOKIE_ATTRS.replace('Path=/;', `Path=${cookiePath};`);
   return [
-    `${PATH_COOKIE}=${MINT_PATH}; ${COOKIE_ATTRS}`,
-    `${CLIENT_COOKIE}=${encodeKeyPart(half)}; HttpOnly; Max-Age=${CLIENT_MAX_AGE}; ${COOKIE_ATTRS}`,
+    `${PATH_COOKIE}=${mintPath}; ${attrs}`,
+    `${CLIENT_COOKIE}=${encodeKeyPart(half)}; HttpOnly; Max-Age=${CLIENT_MAX_AGE}; ${attrs}`,
   ];
 }
 
@@ -150,8 +153,16 @@ export function loadServerHalf(file, { restrict = restrictToUser } = {}) {
  * workbench.ts getServerKeyPart), a loopback Host, no Origin or the frame's
  * own origin, and a well-formed client half.
  */
-export function mintAllowed({ method, host, origin, listenPort, clientHalf, isLoopbackHost, isWebOrigin = false }) {
+export function mintAllowed({ method, host, origin, listenPort, clientHalf, isLoopbackHost, isWebOrigin = false, tunnelOrigin = null }) {
   if (method !== 'POST') return { ok: false, status: 405, error: 'method not allowed' };
+  if (tunnelOrigin) {
+    // Through the tunnel (lib/tunnel.mjs). The Host was vetted with the request; the
+    // workbench's origin is the tunnel's address, and a POST from the page always
+    // carries it, so a missing or other Origin is refused.
+    if (String(origin || '').toLowerCase() !== tunnelOrigin) return { ok: false, status: 403, error: 'bad origin' };
+    if (!clientHalf) return { ok: false, status: 403, error: 'no client key half' };
+    return { ok: true };
+  }
   if (!isWebOrigin && !isLoopbackHost(host)) return { ok: false, status: 403, error: 'bad host' };
   if (isWebOrigin) {
     // The app web origin: the workbench's origin is the Host it was served under.
@@ -171,9 +182,10 @@ export function mintAllowed({ method, host, origin, listenPort, clientHalf, isLo
 // dashboard session the launcher holds. Same attributes as the secret-key cookies.
 export const VIEWER_COOKIE = 'vscp-viewer';
 
-export function viewerCookieHeader(value) {
+export function viewerCookieHeader(value, { path = '/' } = {}) {
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(String(value || ''))) throw new Error('unsafe viewer value');
-  return `${VIEWER_COOKIE}=${value}; Path=/; HttpOnly; ${COOKIE_ATTRS.replace('Path=/; ', '')}`;
+  if (!/^\/[A-Za-z0-9/_.-]*$/.test(path)) throw new Error('unsafe cookie path');
+  return `${VIEWER_COOKIE}=${value}; Path=${path}; HttpOnly; ${COOKIE_ATTRS.replace('Path=/; ', '')}`;
 }
 
 /** Whether a Cookie header carries the viewer cookie with exactly `secret`. */

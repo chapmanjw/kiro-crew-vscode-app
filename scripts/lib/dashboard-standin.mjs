@@ -35,6 +35,9 @@
 //    route needs an authenticated, non-app session (handlers/auth_mobile.py).
 //    `server.mobileLink = 'unavailable'` answers 409 external_origin_unavailable
 //    (no dashboard URL in Settings); `server.mints` records each call
+//  - /embed/sessions and /embed/chat/<key>: a page that names its own path, standing for the
+//    dashboard's chat pages that the Kiro Crew tab's overlay frames when the workbench comes
+//    through the gateway route (the dashboard itself, the same origin as the workbench)
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -303,12 +306,24 @@ createRoot(document.getElementById('main-content')).render(h(Root));
     }
     if (url.pathname === '/' || url.pathname === '/chat' || url.pathname.startsWith('/apps/vscode-pane') && !url.pathname.startsWith('/apps/vscode-pane/api/')) {
       // The owner's dashboard session, as the gateway sets mc_token_<port>.
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': `standin_session=${SESSION}; HttpOnly; SameSite=Lax; Path=/` });
+      // `server.csp`, when a test sets it, is the page's Content-Security-Policy, as the gateway sends one
+      // (the tunnel smoke uses it to decide which origins the dashboard may frame).
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'set-cookie': `standin_session=${SESSION}; HttpOnly; SameSite=Lax; Path=/`,
+        ...(typeof server.csp === 'function' ? { 'content-security-policy': server.csp() } : {}),
+      });
       return res.end(page);
     }
     if (url.pathname === '/sdk.mjs') {
       res.writeHead(200, { 'content-type': 'text/javascript' });
       return res.end(SDK_SHIM);
+    }
+    // The dashboard's own chat pages, which the Kiro Crew tab's overlay frames when the workbench
+    // reaches the browser through the dashboard itself (the gateway route). A page that names its path.
+    if (url.pathname === '/embed/sessions' || /^\/embed\/chat\/[A-Za-z0-9_.:-]+$/.test(url.pathname)) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "frame-ancestors 'self'" });
+      return res.end(`<!doctype html><title>Kiro Crew embed</title><body style="margin:0;font:13px system-ui;color:#ddd;background:#222"><div data-testid="standin-embed">Kiro Crew stand-in dashboard embed: ${url.pathname.replace(/[^A-Za-z0-9/_.:-]/g, '')}</div>`);
     }
     if (url.pathname.startsWith('/ui/')) {
       const rel = decodeURIComponent(url.pathname.slice(4));

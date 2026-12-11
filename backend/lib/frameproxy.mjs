@@ -19,15 +19,41 @@ import { injectScriptTag } from './overlay.mjs';
 const TOKEN_COOKIE = 'vscode-tkn';
 const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'te', 'trailer', 'upgrade']);
 
-/** Request headers for the upstream server (from Node's rawHeaders pairs). */
-export function upstreamHeaderPairs(rawHeaders, token, { keepHop = false } = {}) {
+/** The headers the server reads to learn the address the browser used (webClientServer.ts: x-original-host, x-forwarded-host, then Host, and x-forwarded-port). */
+const PUBLIC_ADDRESS_HEADERS = new Set(['x-original-host', 'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-proto']);
+/** A path prefix the server may be told the browser used (webClientServer.ts takes it from X-Forwarded-Prefix). */
+const PREFIX_RE = /^\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
+
+/**
+ * Request headers for the upstream server (from Node's rawHeaders pairs).
+ *
+ * `forwardedHost` is for a request that came through a tunnel: the tunnel forwards
+ * with the loopback Host it dials, but the server builds the workbench's connection
+ * address from the Host it sees (webClientServer.ts), so left alone the browser
+ * would be told to connect to localhost:<port>. The address the browser used is
+ * set here instead, whatever the tunnel sent.
+ */
+export function upstreamHeaderPairs(rawHeaders, token, { keepHop = false, forwardedHost = null, forwardedProto = 'https', forwardedPrefix = null } = {}) {
   const out = [];
   for (let i = 0; i < rawHeaders.length; i += 2) {
     const name = rawHeaders[i];
     const lower = name.toLowerCase();
-    if (lower === 'cookie' || lower === 'x-forwarded-prefix') continue;
+    // The gateway route's own claim (lib/relay.mjs) is for the launcher, not the server.
+    if (lower === 'cookie' || lower === 'x-forwarded-prefix' || lower.startsWith('x-vscp-')) continue;
+    if (forwardedHost && PUBLIC_ADDRESS_HEADERS.has(lower)) continue;
     if (!keepHop && HOP.has(lower)) continue;
     out.push([name, rawHeaders[i + 1]]);
+  }
+  if (forwardedHost) {
+    // A host, or host:port, or [v6]:port: what the workbench connects back to.
+    if (!/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d{1,5})?$/.test(forwardedHost)) throw new Error('unsafe forwarded host');
+    if (forwardedProto !== 'https' && forwardedProto !== 'http') throw new Error('unsafe forwarded proto');
+    out.push(['X-Forwarded-Host', forwardedHost], ['X-Forwarded-Proto', forwardedProto]);
+    // The workbench builds every URL it hands the browser from this, so it has to be a plain path.
+    if (forwardedPrefix) {
+      if (!PREFIX_RE.test(forwardedPrefix) || forwardedPrefix.split('/').some((s) => s === '.' || s === '..')) throw new Error('unsafe forwarded prefix');
+      out.push(['X-Forwarded-Prefix', forwardedPrefix]);
+    }
   }
   out.push(['Cookie', `${TOKEN_COOKIE}=${token}`]);
   return out;
@@ -156,7 +182,7 @@ export function createFrameProxy(getTarget, opts = {}) {
       return res.end(notReadyHtml(opts.boot ? opts.boot().colors : undefined));
     }
     const headers = {};
-    for (const [k, v] of upstreamHeaderPairs(req.rawHeaders, target.token)) {
+    for (const [k, v] of upstreamHeaderPairs(req.rawHeaders, target.token, { forwardedHost: ctx.forwardedHost, forwardedProto: ctx.forwardedProto, forwardedPrefix: ctx.forwardedPrefix })) {
       const key = k.toLowerCase();
       headers[key] = key in headers ? `${headers[key]}, ${v}` : v;
     }
@@ -167,6 +193,10 @@ export function createFrameProxy(getTarget, opts = {}) {
         const sc = filterSetCookie(h['set-cookie']);
         if (sc) h['set-cookie'] = sc;
         else delete h['set-cookie'];
+        // On the tunnel only the dashboard pages that were used to reach it may frame
+        // anything it serves. A second Content-Security-Policy header adds to the
+        // server's own: every policy has to pass.
+        if (ctx.frameAncestors) h['content-security-policy'] = [].concat(h['content-security-policy'] || [], `frame-ancestors ${ctx.frameAncestors}`);
         const isWorkbenchHtml =
           upRes.statusCode === 200 &&
           String(h['content-type'] || '').startsWith('text/html') &&
@@ -200,7 +230,7 @@ export function createFrameProxy(getTarget, opts = {}) {
           // Which page tab this window is (the page loads each tab with ?vscpTab=<id>).
           if (withToken !== null && ctx.paneTab) page = injectConfigurationDefaults(page, ctx.paneTab) ?? page;
           if (withToken !== null && opts.secretKey) {
-            h['set-cookie'] = [...(h['set-cookie'] || []), ...secretCookies(clientHalfFrom(req.headers.cookie))];
+            h['set-cookie'] = [...(h['set-cookie'] || []), ...secretCookies(clientHalfFrom(req.headers.cookie), ctx.secretPaths)];
           }
           // The theme's first paint (see injectBootStyle); only the workbench page itself.
           if (withToken !== null && opts.boot) page = injectBootStyle(page, opts.boot().css) ?? page;
@@ -221,7 +251,7 @@ export function createFrameProxy(getTarget, opts = {}) {
     req.pipe(up);
   }
 
-  function handleUpgrade(req, socket, head) {
+  function handleUpgrade(req, socket, head, ctx = {}) {
     const target = getTarget();
     if (!target) {
       socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
@@ -229,7 +259,7 @@ export function createFrameProxy(getTarget, opts = {}) {
     }
     const upstream = net.connect(target.port, '127.0.0.1', () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`];
-      for (const [k, v] of upstreamHeaderPairs(req.rawHeaders, target.token, { keepHop: true })) {
+      for (const [k, v] of upstreamHeaderPairs(req.rawHeaders, target.token, { keepHop: true, forwardedHost: ctx.forwardedHost, forwardedProto: ctx.forwardedProto, forwardedPrefix: ctx.forwardedPrefix })) {
         lines.push(`${k}: ${v}`);
       }
       upstream.write(lines.join('\r\n') + '\r\n\r\n');

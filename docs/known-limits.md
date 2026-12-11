@@ -7,17 +7,44 @@
   is submitted (`chatWidget.ts`, `getSelectedModelRequestOptions`) and does
   not wait for one. The model list is kept in memory only, so every new window
   has this short window. Sending again works.
-- Local ports only. The workbench loads from a port on the viewing machine:
-  the frame port (`127.0.0.1`) in the desktop app or a browser on the machine
-  that runs Kiro Crew, or the app's web origin through a local forward that
-  carries the dashboard (see "Using the app on a Remote Crew"). A dashboard
+- Local ports, or the gateway route. The workbench loads from a port on the
+  viewing machine: the frame port (`127.0.0.1`) in the desktop app or a browser on
+  the machine that runs Kiro Crew, or the app's web origin through a local forward
+  that carries the dashboard (see "Using the app on a Remote Crew"). A dashboard
   reached at a tunnel's https address, or at any other address that is not a
-  local port, cannot load it. Since 0.7.1 the page says so and names a port
-  forward that works; before that it framed the viewer's own `127.0.0.1` and
-  showed the browser's connection error, or a blank pane. Making the tunnel
-  itself carry VS Code needs the Kiro Crew gateway to relay an app's WebSocket
-  traffic: its app proxy (`/apps/<name>/api/`) relays HTTP only, and its web
-  origin relay serves only requests that arrive straight from the machine.
+  local port, loads it through the app's gateway route since 0.7.3 (see "VS Code
+  through the dashboard's own address"), when this Kiro Crew loads the app's route
+  module and the app is trusted. Without that route it cannot load it. The page says
+  so and names a port forward that works (0.7.1; before that it framed the viewer's
+  own `127.0.0.1` and showed the browser's connection error, or a blank pane), and
+  since 0.7.2 it also offers a second https tunnel that you run for VS Code (see "VS
+  Code through a tunnel of your own"). Kiro Crew's own app proxy (`/apps/<name>/api/`)
+  relays HTTP only, and its web origin relay serves only requests that arrive
+  straight from the machine, which is why the app brings its own route.
+- The gateway route has been checked with Kiro Crew 0.15.0.2 and 0.15.0.4's own route registries,
+  stand-ins for the rest of the gateway (sign-in, CSRF rule, response-header
+  defaults) and of the tunnel service in front of the dashboard, and a real VS Code
+  server in headless Chrome (`scripts/relay-smoke.mjs`). On 2026-12-11 it also
+  loaded VS Code in a live Kiro Crew 0.15.0.4 behind a tunnel, with the Explorer
+  listing the machine's files (so the WebSocket works) and the Kiro Crew tab showing
+  the session list. A file opened at a line from Kiro Crew and a secret that survives
+  a reload have not been checked live. That live check came before the owner check was added, so the owner check has
+  run only in the stand-in gateway.
+- On the gateway route, Kiro Crew writes each routed path, workbench key included, to its security event log,
+  and sandboxed agents can read that log. With the frame port in `data/state/frame.json`, an agent could open
+  the workbench and its terminal. This is open, and `docs/relay.md` describes it.
+- On the gateway route the workbench shares the dashboard's origin, so script in the
+  VS Code page can call the dashboard's API with the signed-in session, and browser
+  storage is shared. The module is Python that runs inside the gateway process, which
+  needs the app's trust grant, and an Update asks for it again.
+- The second tunnel was checked against a stand-in tunnel service, a dashboard
+  stand-in with a gateway-like policy, and a real VS Code server
+  (`scripts/tunnel-smoke.mjs`). It has not run against a live tunnel service or a
+  live Kiro Crew approval screen. How a given service treats `Host`, `Origin` and
+  WebSockets, how soon Kiro Crew notices the line the app adds to its own
+  `app.json` (about 15 seconds by its source), and the wording of its approval page
+  are as read from the 0.13.1.2 source, not observed. An Update drops that line and
+  its approval, so the address has to be approved again after each one.
 - License. The server build is Microsoft's VS Code Server, under the Visual
   Studio Code Server License Terms (https://aka.ms/vscode-server-license);
   the launcher passes `--accept-server-license-terms` on your behalf. It is

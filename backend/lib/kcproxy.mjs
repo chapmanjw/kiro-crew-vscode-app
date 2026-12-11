@@ -225,12 +225,16 @@ export function createKcProxy({ gatewayHost = '127.0.0.1', gatewayPort, stateFil
   // `shared`: the request came in on the app's web origin (the gateway's relay,
   // <app>.apps.localhost, which the launcher has already checked and gated by its
   // viewer cookie), so the Host is the one it was served under and the Origin
-  // must be that same host. Otherwise the tunnel's own random-label origin.
+  // must be that same host. Or `shared` is the https address of the VS Code tunnel
+  // (lib/tunnel.mjs), which the launcher has also vetted: the Host there is the
+  // loopback name the tunnel dials, so the Origin must be that address. Otherwise the
+  // tunnel's own random-label origin.
   function gate(req, shared = false) {
     const host = String(req.headers.host || '').toLowerCase();
     if (!port || (!shared && host !== publicHost())) return 'host';
     const origin = req.headers.origin;
-    if (origin !== undefined && origin !== (shared ? `http://${host}` : publicOrigin())) return 'origin';
+    const want = typeof shared === 'string' ? shared : shared ? `http://${host}` : publicOrigin();
+    if (origin !== undefined && origin !== want) return 'origin';
     const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
     if (mutating && origin === undefined) return 'origin-missing';
     return null;
@@ -487,9 +491,12 @@ export function createKcProxy({ gatewayHost = '127.0.0.1', gatewayPort, stateFil
 
   return {
     server,
-    /** Serve one request that arrived on the app's web origin (the launcher has vetted its Host and viewer). */
-    serveShared: (req, res) => handleRequest(req, res, true),
-    upgradeShared: (req, socket, head) => handleUpgrade(req, socket, head, true),
+    /**
+     * Serve one request that arrived on the app's web origin (the launcher has vetted its Host and viewer),
+     * or on the VS Code tunnel when `sharedOrigin` is its https address.
+     */
+    serveShared: (req, res, sharedOrigin = true) => handleRequest(req, res, sharedOrigin),
+    upgradeShared: (req, socket, head, sharedOrigin = true) => handleUpgrade(req, socket, head, sharedOrigin),
     listen(preferred, host = '127.0.0.1') {
       const tryPort = (p, fallback) =>
         new Promise((resolve, reject) => {

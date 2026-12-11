@@ -4,6 +4,13 @@ On a Remote Crew (a dashboard reached through the hub's tunnel) the browser
 cannot reach `127.0.0.1:<frame port>` on the launcher's machine, so two things
 change. Local installs are unaffected.
 
+Since 0.7.3 a dashboard at an https address, such as a tunnel's, no longer needs
+anything set up for this. The app's gateway route carries VS Code through the
+dashboard's own address. See [VS Code through the dashboard's own address](relay.md).
+This page describes the web origin, the route for a dashboard at a local address
+(`http://localhost:<port>`, such as a port forward), and what the page shows when no route
+works.
+
 The workbench loads from the app's web origin. `app.json` sets
 `backend.webOrigin: true`, so the gateway relays
 `http://vscode-pane.apps.localhost:<dashboard port>`, HTTP and WebSocket, to
@@ -101,3 +108,13 @@ forward uses the gateway's own port number, so the gateway accepts the `Host` as
 it is. Another local port works after **Allow port N**, as above. **Check again**
 probes again. A frame port that does answer is used at any address, so a browser
 on the machine itself keeps working whatever name it uses.
+
+Since 0.7.3 the page first asks the gateway to carry VS Code through the dashboard's own
+address, which needs nothing from you but the app's trust prompt, and shows this notice only
+when that route is not there. See [VS Code through the dashboard's own address](relay.md).
+
+Since 0.7.2 the notice also offers **Set up a tunnel**, for a viewer who cannot forward
+a port and whose Kiro Crew has no gateway route for the app. It makes the launcher open a
+loopback port that a second https tunnel, which you run, forwards to. The pane then frames
+that tunnel's address instead of the frame port.
+See [VS Code through a tunnel of your own](tunnel.md) for the steps and what to trust.

@@ -6,6 +6,8 @@
 node --test "test/*.test.mjs"     # unit tests (node:test)
 node scripts/smoke.mjs            # end-to-end against the cached server build
 VSCODE_PANE_SERVER_DIR=<build> SMOKE_BROWSER=<chrome> node scripts/overlay-smoke.mjs   # the Kiro Crew tab on the web origin, in a real browser (Node 22+, no packages)
+SMOKE_BROWSER=<chrome> node scripts/tunnel-smoke.mjs --server-dir <build>   # VS Code through a tunnel of your own, in a real browser (needs openssl)
+SMOKE_BROWSER=<chrome> RELAY_PYTHON=<python with aiohttp> node scripts/relay-smoke.mjs --server-dir <build>   # VS Code through the gateway route, in a real browser (needs openssl)
 node scripts/smoke.mjs --minimal-env   # same, launcher started with only the gateway's env allowlist
 node scripts/stage.mjs            # clean install copy
 node scripts/smoke.mjs --app-root .cache/stage/vscode-pane   # same, from the staged copy
@@ -60,6 +62,41 @@ that, with the frame port unreachable, the pane shows "VS Code cannot load at
 this address" with the port forward for the gateway's port and creates no VS Code
 frame, that Check again probes again, and that a frame port that does answer is
 used at that same address.
+
+The gateway route (`backend/gateway_relay.py`) has four test files and a smoke, described in
+[VS Code through the dashboard's own address](relay.md). `test/relay.test.mjs`,
+`test/relay-ui.test.mjs` and `test/relay-e2e.test.mjs` need nothing but Node.
+`test/relay-gateway.test.mjs` runs the module for real and needs Python with aiohttp: set
+`RELAY_PYTHON` to the interpreter and, when its packages are not on its own path,
+`RELAY_PYTHONPATH` to its `site-packages` (the Python of a Kiro Crew runtime has both, and
+then the stand-in uses Kiro Crew's own route registry; `RELAY_REGISTRY=copy` uses a copy of
+its rules instead). Without Python those tests are skipped. `scripts/relay-smoke.mjs` is the
+whole path in headless Chrome, with the same variables and a VS Code server build. The
+launcher-side tests share `test/support/launcher-fixture.mjs` (a stand-in server build, the
+launcher in its own data folder, one request with any Host, a WebSocket upgrade by hand) and
+`test/support/mini-ws.mjs` (a small WebSocket client and echo server).
+
+The tunnel route has its own tests and smoke. `test/tunnel.test.mjs` covers the rules in
+`backend/lib/tunnel.mjs`: the address check against Kiro Crew's own answers for the 117
+inputs in `test/fixtures/frame-origin-differential.json`, the state file, which requests
+the port answers, and the one line added to an installed `app.json`.
+`test/tunnel-e2e.test.mjs` runs the real launcher against a stand-in server build
+(the port opens only when asked and only on loopback, the vetting, a WebSocket
+through, the address handed to the server, the state surviving a restart, the
+`app.json` edit and its removal). `test/tunnel-ui.test.mjs` covers the page's core
+functions and a check that the page's two ways of opening a tab are not confused.
+`scripts/tunnel-smoke.mjs` plays a user's whole path in headless Chrome. The
+dashboard and the tunnel get https names (`dash.tun.test`, `ide.tun.test`) from a
+stand-in tunnel service (`scripts/lib/tunnel-edge.mjs`, a throwaway certificate,
+Chrome's `--host-resolver-rules`) that rewrites `Host` like a real one and can ask
+for a sign-in. The dashboard stand-in sends a policy like the gateway's, so the
+approval step is real: the frame is refused until the smoke adds the address.
+It then checks the setup panel, the sign-in in a tab, the workbench in the pane with a
+real VS Code server, the bridge, a file opened at a line, a secret that survives a
+reload, the Kiro Crew chat drawn over its tab, a page on another site that cannot frame
+the tunnel, the warning when the tunnel's sign-in ends, turning the tunnel off, and that
+every listener the run opened is on 127.0.0.1. It plays the gateway with the mock
+(`test/support/gateway-mock.mjs`), so it needs no Kiro Crew install.
 
 The Kiro Crew tab checks live in `scripts/lib/tab-checks.mjs`. The dashboard
 behind the tunnel there is the mock gateway's (`test/support/dashboard-mock.mjs`,

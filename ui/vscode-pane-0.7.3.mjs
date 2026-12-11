@@ -46,6 +46,15 @@ import {
   probeUrl,
   chooseReach,
   unreachableAdvice,
+  tunnelOrigin,
+  tunnelUrl,
+  tunnelPageUrl,
+  tunnelVerdict,
+  tunnelAdvice,
+  relayPrefix,
+  relayProbeUrl,
+  relayVerdict,
+  relayAdvice,
   webOriginAdvice,
   updateButton,
   updateBanner,
@@ -54,9 +63,10 @@ import {
   tabLabels,
   tabTooltip,
   baseName,
+  wantTunnelFor,
   CARD_MARGIN,
   BAR_HEIGHT,
-} from './vscode-pane-core-0.7.1.mjs';
+} from './vscode-pane-core-0.7.3.mjs';
 
 const { useAppApi, useTheme } = sdk;
 // The dashboard's session titles label the tabs opened from chats, when the
@@ -95,7 +105,7 @@ function errText(e) {
 // dark palette as the fallback for a host that does not define them.
 // ---------------------------------------------------------------------------
 
-const STYLE_ID = 'vscode-pane-style-0-7-1';
+const STYLE_ID = 'vscode-pane-style-0-7-3';
 // Each colour is the dashboard's variable when it is set. When it is not, the
 // fallback follows the dashboard's kind (data-vscp-kind), using VS Code's stock
 // Default Dark / Default Light colours, the same base the backend falls back to
@@ -150,6 +160,17 @@ const CSS = `
 .vscp-badge{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:4px;background:var(--vscp-accent)}
 .vscp-body{position:relative;flex:1 1 auto;min-height:0;min-width:0;background:var(--vscp-bg)}
 .vscp-overlay{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;font-size:13px}
+.vscp-overlay-scroll{display:flex;overflow:auto;text-align:left;place-items:initial}
+.vscp-overlay-scroll>*{margin:auto}
+.vscp-setup{max-width:620px;width:100%;box-sizing:border-box;line-height:1.5}
+.vscp-setup-title{font-size:15px;margin-bottom:6px;color:var(--vscp-text)}
+.vscp-setup-step{display:flex;gap:10px;align-items:flex-start;margin-top:14px}
+.vscp-setup-n{flex:none;width:20px;height:20px;border-radius:10px;display:grid;place-items:center;font-size:11px;border:1px solid var(--vscp-border-strong);color:var(--vscp-muted)}
+.vscp-setup-row{display:flex;gap:8px;margin-top:6px}
+.vscp-setup-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+.vscp-checks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.vscp-checks li{display:flex;gap:8px;align-items:center}
+.vscp-note-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .vscp-cmd{display:block;margin:10px auto 0;padding:6px 10px;max-width:100%;box-sizing:border-box;overflow-x:auto;text-align:left;white-space:pre;
   border:1px solid var(--vscp-border);border-radius:var(--radius-sm,6px);background:var(--vscp-bg);color:var(--vscp-text);
   font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;user-select:all}
@@ -223,6 +244,10 @@ const holder = {
   owner: null, // the mounted page's token, or null while unmounted
   kind: '', // last resolved dashboard kind, so a remount styles itself at once
   reach: null, // {instance, mode}: how this browser reaches the workbench, 'frame' (the frame port), 'origin' (the app web origin) or 'none' (no route)
+  relay: null, // {instance, attempt, status}: the last check of the gateway route ('ok' keeps the frames when the page is mounted again)
+  tunnel: null, // {instance, origin, status}: the last check of the VS Code tunnel ('ok' keeps the frames when the page is mounted again)
+  // How often a framed tunnel is asked whether it still answers. The smoke shortens it with a global set before the page loads.
+  tunnelPingMs: (typeof window !== 'undefined' && Number(window.__vscodePaneTunnelPingMs)) || 45_000,
   // Tunnel sign-in from this page (the smoke reads these).
   kcAutoEpoch: null, // the tunnel epoch the automatic attempt last ran for (once per page load and epoch)
   kcSeenConnect: null, // last connectRequests reading
@@ -360,6 +385,97 @@ function tabOfWindow(w) {
     w = up;
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// The VS Code tunnel's checks (backend/lib/tunnel.mjs). Each is something only the
+// browser can find out: whether it can reach the tunnel, and whether the dashboard
+// lets it frame the tunnel's address.
+
+/**
+ * Ask the gateway route's probe (a same-origin request, so the dashboard's own sign-in goes
+ * with it): `{status, body}`, or `{status: 0}` when nothing came back within `ms`.
+ */
+async function probeRelay(url, ms = 8000) {
+  if (!url) return { status: 0 };
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: ctl.signal });
+    return { status: r.status, body: r.status === 200 ? (await r.text()).slice(0, 80) : '' };
+  } catch {
+    return { status: 0 };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Whether the browser can load an image from `url`: the tunnel answers and the
+ * viewer is signed in to it. An image is used because the dashboard's
+ * Content-Security-Policy admits https images (img-src) and nothing else of the
+ * tunnel's. An error says only "no": it does not say whether the tunnel is down,
+ * points at another port, or wants a sign-in.
+ */
+function imageLoads(url, ms = 8000) {
+  return new Promise((resolve) => {
+    if (!url) return resolve(false);
+    const img = new Image();
+    let done = false;
+    const end = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      resolve(ok);
+    };
+    const timer = setTimeout(() => end(false), ms);
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => end(true);
+    img.onerror = () => end(false);
+    img.src = `${url}?t=${Date.now().toString(36)}`;
+  });
+}
+
+/**
+ * Frame the tunnel's probe page, hidden, and say what happened: 'ok' (the page
+ * answered with this launcher run's id, from the tunnel's own origin), 'violation'
+ * (the dashboard's frame-src does not list the tunnel's address, which the browser
+ * reports as a securitypolicyviolation event) or 'timeout' (the page did not load
+ * or may not be framed here).
+ */
+function frameProbe(url, origin, instance, ms = 8000) {
+  return new Promise((resolve) => {
+    if (!url) return resolve('timeout');
+    const f = document.createElement('iframe');
+    f.setAttribute('aria-hidden', 'true');
+    f.tabIndex = -1;
+    Object.assign(f.style, { position: 'absolute', width: '0', height: '0', border: '0', visibility: 'hidden' });
+    let done = false;
+    const end = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      window.removeEventListener('message', onMessage);
+      document.removeEventListener('securitypolicyviolation', onViolation, true);
+      f.remove();
+      resolve(v);
+    };
+    const onMessage = (e) => {
+      const d = e.data;
+      if (e.source === f.contentWindow && e.origin === origin && d && d.vscodePaneProbe === instance && d.via === 'tunnel') end('ok');
+    };
+    const onViolation = (e) => {
+      const directive = String(e.effectiveDirective || e.violatedDirective || '');
+      if (/^(frame-src|child-src)/.test(directive) && String(e.blockedURI || '').startsWith(origin)) end('violation');
+    };
+    const timer = setTimeout(() => end('timeout'), ms);
+    window.addEventListener('message', onMessage);
+    document.addEventListener('securitypolicyviolation', onViolation, true);
+    f.src = url;
+    document.body.appendChild(f);
+  });
 }
 
 if (typeof window !== 'undefined') {
@@ -596,6 +712,80 @@ function menuItem(label, onClick, { disabled = false, testid } = {}) {
   return h('button', { key: testid || label, type: 'button', role: 'menuitem', className: 'vscp-item', disabled, onClick, 'data-testid': testid }, label);
 }
 
+/**
+ * Open a URL in a new browser tab, with no way back to this page for the page it opens.
+ * (Not `openTab`: inside the page component that name is the launcher call that opens a VS Code tab.)
+ */
+function openInBrowserTab(url) {
+  if (url) window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+const CHECK_MARK = { ok: ['var(--vscp-ok)', 'done'], fail: ['var(--vscp-danger)', 'not working'], wait: ['var(--vscp-warn)', 'checking'], todo: ['var(--vscp-muted)', 'not checked yet'] };
+
+/**
+ * The tunnel's setup panel, shown where the workbench would be when no route to it
+ * exists: what to start, the address to save, and the three checks with what to do
+ * about the one that failed (tunnelAdvice, in the core module).
+ */
+function TunnelSetup({ session, check, input, onInput, busy, error, onSave, onAgain, onOff, onBack }) {
+  const advice = tunnelAdvice(session, check);
+  const saved = !!advice.origin;
+  const failed = advice.checks.find((c) => c.state === 'fail');
+  const act = (label, onClick, testid, primary = false) => h('button', { type: 'button', className: `vscp-btn${primary ? ' vscp-btn-primary' : ''}`, onClick, 'data-testid': testid }, label);
+  const appPage = new URL('/apps/detail/vscode-pane', window.location.origin).href;
+  const actions = [];
+  if (failed && failed.id === 'answers') actions.push(act('Open the tunnel in a tab', () => openInBrowserTab(tunnelPageUrl(session, 'tunnel')), 'vscode-pane-tunnel-open-signin', true));
+  if (failed && failed.id === 'allowed') {
+    actions.push(act('Open the app\'s page', () => openInBrowserTab(appPage), 'vscode-pane-tunnel-open-app', true));
+    actions.push(act('Reload this page', () => window.location.reload(), 'vscode-pane-tunnel-reload'));
+  }
+  if (failed && failed.id === 'loads') {
+    actions.push(act('Open VS Code in a tab', () => openInBrowserTab(tunnelUrl(session)), 'vscode-pane-tunnel-open-vscode', true));
+    actions.push(act('Reload this page', () => window.location.reload(), 'vscode-pane-tunnel-reload'));
+  }
+  if (saved) actions.push(act('Check again', onAgain, 'vscode-pane-tunnel-again'));
+  return h('div', { className: 'vscp-overlay vscp-overlay-scroll', 'data-testid': 'vscode-pane-tunnel-setup' },
+    h('div', { className: 'vscp-setup' },
+      h('div', { className: 'vscp-setup-title' }, 'Use a tunnel for VS Code'),
+      h('div', { className: 'vscp-muted' }, 'This page reaches Kiro Crew through an address that carries the dashboard but not VS Code, so VS Code needs a tunnel of its own.'),
+      h('div', { className: 'vscp-setup-step' },
+        h('span', { className: 'vscp-setup-n' }, '1'),
+        h('div', null,
+          h('div', null, advice.intro),
+          h('code', { className: 'vscp-cmd', 'data-testid': 'vscode-pane-tunnel-target' }, `http://127.0.0.1:${advice.port}`))),
+      h('div', { className: 'vscp-setup-step' },
+        h('span', { className: 'vscp-setup-n' }, '2'),
+        h('form', {
+          style: { flex: '1 1 auto', minWidth: 0 },
+          onSubmit: (e) => {
+            e.preventDefault();
+            if (!busy && input.trim()) onSave();
+          },
+        },
+        h('label', { htmlFor: 'vscp-tunnel-address' }, saved ? `The tunnel's address is ${advice.origin}. To use another address, enter it here.` : 'Enter the address the tunnel serves, for example https://vscode.example.com'),
+        h('div', { className: 'vscp-setup-row' },
+          h('input', {
+            id: 'vscp-tunnel-address', className: 'vscp-input', style: { flex: '1 1 auto', minWidth: 0 }, value: input, spellCheck: false, autoComplete: 'off',
+            placeholder: 'https://vscode.example.com', 'data-testid': 'vscode-pane-tunnel-input', onChange: (e) => onInput(e.target.value),
+          }),
+          h('button', { type: 'submit', className: 'vscp-btn vscp-btn-primary', disabled: busy || !input.trim(), 'data-testid': 'vscode-pane-tunnel-save' }, busy ? 'Saving...' : 'Save address')),
+        error ? h('div', { role: 'alert', style: { color: 'var(--vscp-danger)', marginTop: 6 }, 'data-testid': 'vscode-pane-tunnel-error' }, error) : null)),
+      saved
+        ? h('div', { className: 'vscp-setup-step' },
+          h('span', { className: 'vscp-setup-n' }, '3'),
+          h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+            h('ul', { className: 'vscp-checks', 'data-testid': 'vscode-pane-tunnel-checks' },
+              advice.checks.map((c) => h('li', { key: c.id, 'data-check': c.id, 'data-state': c.state },
+                h('span', { className: 'vscp-dot', role: 'img', 'aria-label': CHECK_MARK[c.state][1], style: { background: CHECK_MARK[c.state][0] } }),
+                h('span', null, c.title)))),
+            failed ? h('div', { className: 'vscp-muted', style: { marginTop: 8 }, 'data-testid': 'vscode-pane-tunnel-problem' }, failed.detail) : null,
+            !failed && advice.manifestNote && check !== 'ok' ? h('div', { className: 'vscp-muted', style: { marginTop: 8 } }, advice.manifestNote) : null))
+        : null,
+      h('div', { className: 'vscp-setup-actions' },
+        ...actions,
+        saved ? act('Turn the tunnel off', onOff, 'vscode-pane-tunnel-off') : act('Back', onBack, 'vscode-pane-tunnel-back'))));
+}
+
 export default function VsCodePane() {
   ensureStyle();
   // The host may hand a new client object per render; read it through a ref so
@@ -707,15 +897,130 @@ export default function VsCodePane() {
       probe.remove();
     };
   }, [reachReady, reachInstance, reachProbe, reachTry]);
+  const reachBase = reach && reach.instance === reachInstance ? reach.mode : null;
+
+  // The gateway route (backend/gateway_relay.py). A browser with no route of its own to the workbench,
+  // such as one at the dashboard's https address, is carried there by the dashboard itself: the gateway
+  // loads a module of this app that relays /api/apps/<app>/vsc-<key>/... to the launcher, over whatever
+  // already carries the dashboard. Ask it once per launcher run.
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const wantRelay = reachBase === 'none' && !!relayPrefix(session) && !!(session && session.url);
+  const [relayCheck, setRelayCheck] = useState(holder.relay);
+  const [relayTry, setRelayTry] = useState(0);
+  useEffect(() => {
+    if (!wantRelay) return undefined;
+    const prev = holder.relay;
+    if (prev && prev.instance === reachInstance && prev.attempt === relayTry && prev.status !== 'checking') {
+      setRelayCheck(prev);
+      return undefined;
+    }
+    let alive = true;
+    const say = (status, http = 0) => {
+      const v = { instance: reachInstance, attempt: relayTry, status, http };
+      holder.relay = v;
+      if (alive) setRelayCheck(v);
+    };
+    say('checking');
+    probeRelay(relayProbeUrl(sessionRef.current, window.location)).then((answer) => {
+      if (alive) say(relayVerdict(answer, reachInstance), answer.status);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [wantRelay, reachInstance, relayTry]); // eslint-disable-line react-hooks/exhaustive-deps
+  const relayStatus = wantRelay && relayCheck && relayCheck.instance === reachInstance && relayCheck.attempt === relayTry ? relayCheck.status : null;
+  const relayGood = relayStatus === 'ok';
+  const relayPending = wantRelay && (relayStatus === null || relayStatus === 'checking');
+
+  // The VS Code tunnel (backend/lib/tunnel.mjs). When neither the frame port nor the web
+  // origin leads to the workbench and the user has saved a tunnel address, check it: that
+  // it answers (an image loads), that this dashboard may frame it (the dashboard's CSP
+  // lists it, which the browser reports when it does not), and that the page loads. When
+  // all three hold the workbench is framed from the tunnel.
+  const tunnel = session && session.tunnel ? session.tunnel : null;
+  const tunnelAddr = tunnelOrigin(session);
+  const wantTunnel = wantTunnelFor({ reachBase, relayGood, relayPending, tunnel, tunnelAddr });
+  const [tunnelCheck, setTunnelCheck] = useState(holder.tunnel);
+  const [tunnelTry, setTunnelTry] = useState(0);
+  const [tunnelLapse, setTunnelLapse] = useState(false);
+  useEffect(() => {
+    if (!wantTunnel) return undefined;
+    const prev = holder.tunnel;
+    // A page mounted again while the tunnel is in use keeps its frames: no new check.
+    if (prev && prev.instance === reachInstance && prev.origin === tunnelAddr && prev.status === 'ok' && prev.attempt === tunnelTry) {
+      setTunnelCheck(prev);
+      return undefined;
+    }
+    let alive = true;
+    const say = (status) => {
+      const v = { instance: reachInstance, origin: tunnelAddr, status, attempt: tunnelTry };
+      holder.tunnel = v;
+      if (alive) setTunnelCheck(v);
+    };
+    say('checking');
+    (async () => {
+      const s = sessionRef.current;
+      // The page that frames the tunnel is named in the tunnel's frame-ancestors: add this one.
+      const known = s && s.tunnel && Array.isArray(s.tunnel.dashboards) && s.tunnel.dashboards.includes(window.location.origin);
+      if (window.location.protocol === 'https:' && !known) {
+        try {
+          await call(api.post(`${API}/tunnel`, { dashboard: window.location.origin }));
+        } catch {
+          /* the checks below say what is wrong */
+        }
+      }
+      if (!alive) return;
+      const pingOk = await imageLoads(tunnelPageUrl(s, 'ping'));
+      if (!alive) return;
+      const frame = pingOk ? await frameProbe(tunnelPageUrl(s, 'tunnel-probe'), tunnelAddr, reachInstance) : null;
+      if (alive) say(tunnelVerdict({ pingOk, frame }));
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [wantTunnel, reachInstance, tunnelAddr, tunnelTry]); // eslint-disable-line react-hooks/exhaustive-deps
+  const tunnelGood = wantTunnel && !!tunnelCheck && tunnelCheck.instance === reachInstance && tunnelCheck.origin === tunnelAddr && tunnelCheck.status === 'ok';
+  const tunnelVerdictNow = wantTunnel && tunnelCheck && tunnelCheck.instance === reachInstance && tunnelCheck.origin === tunnelAddr ? tunnelCheck.status : null;
+  const tunnelSaved = !!(tunnel && tunnel.enabled && tunnelAddr); // an address is saved and the port is open
+  // While the workbench is framed from the tunnel, ask it now and then whether it still answers: the
+  // tunnel may need the viewer to sign in again, which cannot happen inside the frame.
+  useEffect(() => {
+    if (!tunnelGood) {
+      setTunnelLapse(false);
+      return undefined;
+    }
+    let alive = true;
+    let misses = 0;
+    const url = tunnelPageUrl(sessionRef.current, 'ping');
+    const timer = setInterval(async () => {
+      const ok = await imageLoads(url);
+      if (!alive) return;
+      misses = ok ? 0 : misses + 1;
+      setTunnelLapse(misses >= 2);
+    }, Math.max(500, Number(holder.tunnelPingMs) || 45_000));
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [tunnelGood, tunnelAddr, reachInstance]);
+
   // On the web origin the gateway must be willing to relay on the port this browser
   // reaches the dashboard on; ask the launcher (it sits beside the gateway) before loading.
-  const reachMode = reach && reach.instance === reachInstance ? reach.mode : null;
+  // The gateway route comes first when there is no route of the browser's own: it needs nothing from the user.
+  const reachMode = relayGood ? 'relay' : tunnelGood ? 'tunnel' : reachBase;
   const viaOrigin = reachMode === 'origin';
-  const unreachable = reachMode === 'none';
+  const unreachable = reachMode === 'none' && !relayPending;
   const checkReachAgain = () => {
     holder.reach = null;
+    holder.tunnel = null;
+    holder.relay = null;
     setReach(null);
+    setTunnelCheck(null);
+    setRelayCheck(null);
     setReachTry((n) => n + 1);
+    setTunnelTry((n) => n + 1);
+    setRelayTry((n) => n + 1);
   };
   const originPort = window.location.port || '80';
   const [originCheck, setOriginCheck] = useState(null);
@@ -751,7 +1056,7 @@ export default function VsCodePane() {
   const frameReady = reachReady && !!reachMode && !unreachable && !originAdvice && !originPending;
   const activeUrl = activeTab && frameReady ? frameUrlFor(tabWorkbenchUrl(activeTab.url, activeTab.id), session, reachMode, window.location) : null;
   const key = activeUrl
-    ? tabFrameKey({ id: activeTab.id, nonce: holder.nonces.get(activeTab.id) || 0, instance: session.instance, generation: session.generation, mode: reachMode })
+    ? tabFrameKey({ id: activeTab.id, nonce: holder.nonces.get(activeTab.id) || 0, instance: session.instance, generation: session.generation, mode: reachMode === 'tunnel' ? `tunnel@${tunnelAddr}` : reachMode })
     : null;
   const ready = !!key;
 
@@ -772,6 +1077,67 @@ export default function VsCodePane() {
       setSessionError(errText(e));
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The tunnel's setup panel: save the address, turn the route off.
+  const [tunnelInput, setTunnelInput] = useState('');
+  const [tunnelBusy, setTunnelBusy] = useState(false);
+  const [tunnelError, setTunnelError] = useState('');
+  const [tunnelPanel, setTunnelPanel] = useState(false);
+  // A failed Off can leave the saved address on disk while the listener is closed, so the menu keeps a retry until one succeeds.
+  const [tunnelOffFailed, setTunnelOffFailed] = useState(false);
+  const saveTunnel = async () => {
+    setTunnelBusy(true);
+    setTunnelError('');
+    try {
+      const body = { origin: tunnelInput };
+      if (window.location.protocol === 'https:') body.dashboard = window.location.origin;
+      await call(api.post(`${API}/tunnel`, body));
+      setTunnelOffFailed(false);
+      holder.tunnel = null;
+      setTunnelCheck(null);
+      setTunnelTry((n) => n + 1);
+      setTunnelInput('');
+      await loadSession();
+    } catch (e) {
+      setTunnelError(errText(e));
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+  // "Set up a tunnel": open the port first, so the panel can name the port the tunnel has to forward to.
+  const startTunnelSetup = async () => {
+    setTunnelBusy(true);
+    setTunnelError('');
+    try {
+      await call(api.post(`${API}/tunnel`, { enable: true }));
+      setTunnelPanel(true);
+      await loadSession();
+    } catch (e) {
+      setTunnelError(errText(e));
+      setTunnelPanel(true);
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+  const turnTunnelOff = async () => {
+    setTunnelBusy(true);
+    setTunnelError('');
+    try {
+      await call(api.post(`${API}/tunnel/off`, {}));
+      setTunnelOffFailed(false);
+      holder.tunnel = null;
+      setTunnelCheck(null);
+      setTunnelPanel(false);
+      await loadSession();
+    } catch (e) {
+      setTunnelOffFailed(true);
+      setTunnelError(errText(e));
+      // A failed Off may still have changed the saved settings: show what the launcher now holds, so the retry item appears.
+      await loadSession().catch(() => {});
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
 
   // Poll the session: every 1.5 s while VS Code starts, every 2 s once it is up
   // so a server restart (new generation) and tabs opened elsewhere are seen quickly.
@@ -890,11 +1256,14 @@ export default function VsCodePane() {
   // paste.
   const kcEpoch = kcState && Number.isInteger(kcState.epoch) ? kcState.epoch : 0;
   const kcUserOff = !!(kcState && kcState.userDisconnected);
+  // Not before the route to the workbench is known, not while none is, and not through the gateway route:
+  // there the Kiro Crew tab shows the dashboard's own chat, for a browser the dashboard has already signed
+  // in, so no link is minted for the launcher's tunnel.
   useEffect(() => {
-    if (!kcAvailable || holder.kcAutoEpoch === kcEpoch) return;
+    if (!kcAvailable || !reachMode || reachMode === 'relay' || reachMode === 'none' || holder.kcAutoEpoch === kcEpoch) return;
     holder.kcAutoEpoch = kcEpoch;
     if (!kcConnected && !kcUserOff) signIn('auto');
-  }, [kcAvailable, kcConnected, kcUserOff, kcEpoch, signIn]);
+  }, [kcAvailable, kcConnected, kcUserOff, kcEpoch, signIn, reachMode]);
   useEffect(() => {
     if (kcRequests === null) return;
     const seen = holder.kcSeenConnect;
@@ -1260,14 +1629,22 @@ export default function VsCodePane() {
     menuItem('Restart the VS Code server', act(doRestart), { testid: 'vscode-pane-restart' }),
     ownsServer ? menuItem(button.label, act(doCheckUpdate), { disabled: updateBusy, testid: 'vscode-pane-update-check' }) : null,
     ownsServer && banner && banner.install ? menuItem(banner.installLabel, act(() => doInstallUpdate(banner.install)), { disabled: updateBusy, testid: 'vscode-pane-update-install-menu' }) : null,
+    tunnelSaved ? h('div', { className: 'vscp-sep', role: 'separator' }) : null,
+    tunnelSaved ? h('div', { className: 'vscp-info', role: 'none', title: tunnelAddr, 'data-testid': 'vscode-pane-tunnel-state', 'data-mode': reachMode || '' },
+      h('span', { className: 'vscp-dot', style: { background: reachMode === 'tunnel' ? STATUS_VAR.ready : STATUS_VAR.idle } }),
+      h('span', null, reachMode === 'tunnel' ? `VS Code is loading through the tunnel at ${tunnelAddr.slice('https://'.length)}` : `The tunnel at ${tunnelAddr.slice('https://'.length)} is not in use`)) : null,
+    tunnelSaved ? menuItem('Open VS Code in its own tab', act(() => openInBrowserTab(tunnelUrl({ ...session, url: activeTab ? tabWorkbenchUrl(activeTab.url, activeTab.id) : session.url }))), { testid: 'vscode-pane-tunnel-open' }) : null,
+    tunnelSaved && !tunnelOffFailed ? menuItem('Turn the tunnel off', act(turnTunnelOff), { disabled: tunnelBusy, testid: 'vscode-pane-tunnel-turn-off' }) : null,
+    (tunnelOffFailed || (!tunnelSaved && tunnel && tunnel.manifest && ['refused', 'unreadable'].includes(tunnel.manifest.state)))
+      ? menuItem('Retry tunnel cleanup', act(turnTunnelOff), { disabled: tunnelBusy, testid: 'vscode-pane-tunnel-retry-off' }) : null,
     h('div', { className: 'vscp-sep', role: 'separator' }),
     h('div', {
       className: 'vscp-info', role: 'none', 'data-testid': 'vscode-pane-kc-state', 'data-connected': kcConnected ? 'true' : 'false',
       title: kcConnected ? '' : (kcState && (kcState.lastError || kcState.reason)) || '',
     },
     h('span', { className: 'vscp-dot', style: { background: kcConnected ? STATUS_VAR.ready : STATUS_VAR.idle } }),
-    h('span', null, kcConnected ? 'The Kiro Crew tab in VS Code is signed in' : 'The Kiro Crew tab in VS Code is not signed in')),
-    kcAvailable ? menuItem(kcConnected ? 'Disconnect the Kiro Crew tab' : 'Connect the Kiro Crew tab', act(kcConnected ? kcDisconnect : () => signIn('connect')), {
+    h('span', null, reachMode === 'relay' ? "The Kiro Crew tab uses this dashboard's sign-in" : kcConnected ? 'The Kiro Crew tab in VS Code is signed in' : 'The Kiro Crew tab in VS Code is not signed in')),
+    kcAvailable && reachMode !== 'relay' ? menuItem(kcConnected ? 'Disconnect the Kiro Crew tab' : 'Connect the Kiro Crew tab', act(kcConnected ? kcDisconnect : () => signIn('connect')), {
       disabled: kcBusy, testid: kcConnected ? 'vscode-pane-kc-disconnect' : 'vscode-pane-kc-connect',
     }) : null,
     menuItem('Show the Kiro Crew tab in VS Code', act(revealCrew), { disabled: !ready, testid: 'vscode-pane-crew-reveal' }),
@@ -1301,7 +1678,37 @@ export default function VsCodePane() {
 
   let overlay = null;
   const failed = status === 'error';
-  if (!showFrame && unreachable) {
+  if (!showFrame && relayPending) {
+    // Asking the gateway route: the usual wait, not the notice for a second.
+    overlay = h('div', { className: 'vscp-overlay', 'data-testid': 'vscode-pane-relay-checking' },
+      h('div', { style: { maxWidth: 560 } }, h('div', { style: { fontSize: 15, marginBottom: 8 } }, 'Finding a route to VS Code...'), h('div', { className: 'vscp-muted' }, 'Asking the Kiro Crew gateway to carry it.')));
+  } else if (!showFrame && unreachable && tunnelSaved && tunnelVerdictNow === 'checking' && !tunnelPanel) {
+    // A saved tunnel is being checked: the usual wait, not the setup panel for a second.
+    overlay = h('div', { className: 'vscp-overlay', 'data-testid': 'vscode-pane-tunnel-checking' },
+      h('div', { style: { maxWidth: 560 } }, h('div', { style: { fontSize: 15, marginBottom: 8 } }, 'Checking the tunnel...'), h('div', { className: 'vscp-muted' }, tunnelAddr)));
+  } else if (!showFrame && unreachable && (tunnelSaved || tunnelPanel)) {
+    overlay = h(TunnelSetup, {
+      session,
+      check: tunnelVerdictNow,
+      input: tunnelInput,
+      onInput: setTunnelInput,
+      busy: tunnelBusy,
+      error: tunnelError,
+      onSave: saveTunnel,
+      onAgain: () => {
+        holder.tunnel = null;
+        setTunnelCheck(null);
+        setTunnelTry((n) => n + 1);
+      },
+      onOff: turnTunnelOff,
+      // Nothing was saved: the port the panel opened closes again.
+      onBack: () => {
+        setTunnelError('');
+        if (tunnel && tunnel.enabled) turnTunnelOff();
+        else setTunnelPanel(false);
+      },
+    });
+  } else if (!showFrame && unreachable) {
     const adv = unreachableAdvice(window.location, session);
     overlay = h('div', { className: 'vscp-overlay', 'data-testid': 'vscode-pane-unreachable' },
       h('div', { style: { maxWidth: 600 } },
@@ -1310,10 +1717,16 @@ export default function VsCodePane() {
         h('div', { className: 'vscp-muted', style: { marginTop: 10 } }, adv.steps),
         h('code', { className: 'vscp-cmd', 'data-testid': 'vscode-pane-unreachable-command' }, adv.command),
         h('div', { className: 'vscp-muted', style: { marginTop: 10 } }, adv.after),
+        // Why the dashboard cannot carry VS Code itself, when it was asked and said no.
+        relayStatus && relayAdvice(relayStatus)
+          ? h('div', { className: 'vscp-muted', style: { marginTop: 10 }, 'data-testid': 'vscode-pane-relay-problem', 'data-status': relayStatus }, relayAdvice(relayStatus))
+          : null,
+        tunnel ? h('div', { className: 'vscp-muted', style: { marginTop: 10 } }, 'Or run a tunnel of your own for VS Code and let this page show it.') : null,
         h('div', { style: { marginTop: 12, display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' } },
           navigator.clipboard && navigator.clipboard.writeText
             ? h('button', { type: 'button', className: 'vscp-btn vscp-btn-primary', onClick: () => navigator.clipboard.writeText(adv.command).then(() => say('Command copied'), () => say('Could not copy the command', 'error')) }, 'Copy command')
             : null,
+          tunnel ? h('button', { type: 'button', className: 'vscp-btn', disabled: tunnelBusy, onClick: startTunnelSetup, 'data-testid': 'vscode-pane-tunnel-set-up' }, 'Set up a tunnel') : null,
           h('button', { type: 'button', className: 'vscp-btn', onClick: checkReachAgain, 'data-testid': 'vscode-pane-unreachable-again' }, 'Check again'))));
   } else if (!showFrame && originAdvice) {
     const cmd = 'kirocrew restart';
@@ -1374,6 +1787,17 @@ export default function VsCodePane() {
   // left the new API permissions unapproved).
   session && session.chat && session.chat.message
     ? h('div', { className: 'vscp-note', role: 'alert', 'data-testid': 'vscode-pane-chat-problem' }, `VS Code Chat: ${session.chat.message}`)
+    : null,
+  // A failed Off says why in the pane, where the menu cannot show it.
+  tunnelOffFailed && tunnelError
+    ? h('div', { className: 'vscp-note', role: 'alert' }, tunnelError)
+    : null,
+  // The tunnel stopped answering while VS Code is shown from it: it may want a sign-in, which a frame cannot show.
+  tunnelLapse && tunnelAddr
+    ? h('div', { className: 'vscp-note vscp-note-row', role: 'alert', 'data-testid': 'vscode-pane-tunnel-lapse' },
+      h('span', { style: { flex: '1 1 260px' } }, `The tunnel at ${tunnelAddr.slice('https://'.length)} has stopped answering. It may want you to sign in again, which needs a tab of its own.`),
+      h('button', { type: 'button', className: 'vscp-btn', onClick: () => openInBrowserTab(tunnelPageUrl(session, 'tunnel')), 'data-testid': 'vscode-pane-tunnel-lapse-signin' }, 'Open the tunnel in a tab'),
+      h('button', { type: 'button', className: 'vscp-btn', onClick: () => window.location.reload() }, 'Reload this page'))
     : null,
   // The tab cannot sign in by itself until the dashboard has a URL:
   // say so with the one command that fixes it. Nothing is changed for you.
