@@ -425,8 +425,8 @@ the bridge sends commands only to the extension host that said hello last.
   and the page's three checks pass, the frame loads from the tunnel's address. See
   "VS Code through a tunnel of your own". `GET /api/session` carries the inputs to this
   choice as `webOrigin`, `relay` and `tunnel`.
-- Open in Code chip in the chat composer. `contributes.sessionControls` adds a
-  "Open in Code" chip to the composer shelf, before the agent chip ("Ultra Mode")
+- VS Code chip in the chat composer. `contributes.sessionControls` adds a
+  "VS Code" chip to the composer shelf, before the agent chip ("Ultra Mode")
   and the project chip. Kiro Crew mounts the control when the chip is clicked
   and hands it the chat (`session.sessionKey`) and its project folder
   (`session.cwd`); the control navigates to
@@ -455,7 +455,7 @@ the bridge sends commands only to the extension host that said hello last.
   conversationOnly, expandSteps}`; `/embed/chat` renders the same composer.
   The fallback is a stylesheet the tunnel adds only to the dashboard HTML it
   serves to the tab (`chipHideCss` in `backend/lib/chipcss.mjs`): it hides
-  `button[data-session-control-chip][aria-label="Open in Code"]` whose icon `<svg>`
+  `button[data-session-control-chip][aria-label="VS Code"]` whose icon `<svg>`
   has the class `lucide-package`, and the chip row's wrapper when that was its
   only chip. The real dashboard never gets it. The host puts no app identity on
   the chip, so its label (the aria-label is the label alone, since this app
