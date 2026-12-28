@@ -66,7 +66,7 @@ import {
   wantTunnelFor,
   CARD_MARGIN,
   BAR_HEIGHT,
-} from './vscode-pane-core-0.7.3.mjs';
+} from './vscode-pane-core-0.7.4.mjs';
 
 const { useAppApi, useTheme } = sdk;
 // The dashboard's session titles label the tabs opened from chats, when the

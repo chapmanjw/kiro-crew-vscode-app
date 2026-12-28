@@ -205,7 +205,7 @@ export async function tabChecks({ page, frame, api, hostServer, gatewayMock, wor
   // 4. The chip: hidden inside the tunnelled chat, another app's kept.
   const ef = embedFrame(page);
   const chips = await ef.evaluate(() => Array.from(document.querySelectorAll('[data-session-control-chip]')).map((b) => ({ id: b.dataset.chipId, display: getComputedStyle(b).display })));
-  check('inside the tunnelled chat the app\'s "Open in Code" chip (Package icon) is hidden while other apps\' chips show, one with the Package icon included',
+  check('inside the tunnelled chat the app\'s "VS Code" chip (Package icon) is hidden while other apps\' chips show, one with the Package icon included',
     chips.length === 3 && chips.find((c) => c.id.startsWith('vscode-pane:'))?.display === 'none' && chips.find((c) => c.id.startsWith('other-app:'))?.display !== 'none' && chips.find((c) => c.id.startsWith('package-app:'))?.display !== 'none', JSON.stringify(chips));
 
   // 4a. First paint (0.5.3): the tunnelled page carries the theme's boot rule,
