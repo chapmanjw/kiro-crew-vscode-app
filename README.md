@@ -19,10 +19,13 @@ The app is named `vscode-pane` and appears in the sidebar as **Code**.
 
 From the app registry (recommended):
 
-1. In Kiro Crew open Apps, then the Sources menu, and add this repository as a source: `https://github.com/chapmanjw/kiro-crew-vscode-app` (branch `main`). The repository's `app-registry.json` lists the app.
-2. Find "Visual Studio Code Server Integration" in the App Store and install it.
-3. Enable the app and approve the trust prompt. When asked, approve the API permissions it lists. Kiro Crew keeps the app's token away from them until you do.
-4. Open **Code** in the sidebar.
+1. In the Kiro Crew sidebar, open **Apps**, and then open **Discover**.
+2. Select the database icon (**Manage app sources**) in the Discover header, and then select **Add Registry**.
+3. For **Display Name** enter `John Chapman`, for **Repo** enter `https://github.com/chapmanjw/kiro-crew-apps`, and for **Branch** enter `main`. Then select **Add Registry** to save it. This central registry lists Visual Studio Code Server Integration with the other Kiro Crew apps by the same author. This repository still has its own `app-registry.json`.
+4. Select **Sync Apps**.
+5. Find "Visual Studio Code Server Integration" in the App Store and install it.
+6. Enable the app and approve the trust prompt. When asked, approve the API permissions it lists. Kiro Crew keeps the app's token away from them until you do.
+7. Open **Code** in the sidebar.
 
 From a local clone instead:
 
